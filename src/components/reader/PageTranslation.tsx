@@ -182,6 +182,7 @@ export function TranslationPane({
   numPages,
   width,
   height,
+  zoom = 1,
   text,
   busy,
   error,
@@ -197,6 +198,8 @@ export function TranslationPane({
   numPages: number;
   width: number;
   height: number;
+  /** Page zoom relative to the default: the translation grows and shrinks with the page beside it. */
+  zoom?: number;
   text: string | undefined;
   busy: boolean;
   error: string | undefined;
@@ -216,13 +219,15 @@ export function TranslationPane({
   onSegClick: (idx: number) => void;
 }) {
   const segs = parseAligned(text);
+  const z = Math.max(0.3, Math.min(3, zoom));
   return (
     <div
       className="flex shrink-0 flex-col overflow-hidden rounded-sm bg-white shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_2px_8px_rgb(0_0_0/0.06)]"
       style={{ width, height }}
       data-translation-page={page}
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-gray-100 px-3 py-2">
+      {/* The controls shrink with a zoomed-out page (so they don't wrap), but don't grow past normal size. */}
+      <div className="flex shrink-0 items-center gap-2 border-b border-gray-100 px-3 py-2 whitespace-nowrap" style={{ zoom: Math.min(1, z) }}>
         <AllPagesChip batch={batch} onStart={onTranslateAll} onStop={onStopAll} />
         <button
           type="button"
@@ -261,7 +266,11 @@ export function TranslationPane({
           <X className="size-4" />
         </button>
       </div>
-      <div className="relative min-h-0 flex-1 overflow-y-auto px-5 py-4" style={{ fontSize }} data-tr-scroll={page}>
+      <div
+        className="relative min-h-0 flex-1 overflow-y-auto"
+        style={{ fontSize: Math.max(7, fontSize * z), padding: `${16 * z}px ${20 * z}px` }}
+        data-tr-scroll={page}
+      >
         {segs && segs.length > 0 ? (
           <AlignedBody segs={segs} busy={busy} active={activeSeg} marks={marks} onHover={onSegHover} onClick={onSegClick} />
         ) : text && !segs ? (

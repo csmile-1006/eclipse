@@ -114,6 +114,7 @@ import "./reader.css";
 const ZOOMS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
 const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 const PAGE_GAP = 16;
+const DEFAULT_SCALE = 1.25;
 
 export function ReaderApp({ id }: { id: string }) {
   return (
@@ -151,7 +152,7 @@ function Reader({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [sizes, setSizes] = useState<PageSize[]>([]);
-  const [scale, setScale] = useState(1.25);
+  const [scale, setScale] = useState(DEFAULT_SCALE);
   const [fitDone, setFitDone] = useState(false);
   const [page, setPage] = useState(1);
   const [pageInput, setPageInput] = useState<string | null>(null); // null = show current page
@@ -976,6 +977,9 @@ function Reader({ id }: { id: string }) {
   };
 
   const scaleBeforeTranslate = useRef<number | null>(null);
+  // Zoom the translation view opened at: the side translation shows the chosen text size there and
+  // grows / shrinks with the page as you zoom from it.
+  const [trBaseScale, setTrBaseScale] = useState(DEFAULT_SCALE);
   const toggleTranslateMode = (on: boolean, translatePage?: number) => {
     const current = page;
     if (on && !translateMode) scaleBeforeTranslate.current = scale;
@@ -985,9 +989,9 @@ function Reader({ id }: { id: string }) {
     setPopup(null);
     requestAnimationFrame(() => {
       // Entering: fit page + translation side by side. Leaving: go back to the previous zoom.
-      setScale(
-        on ? fitScale(true) : (scaleBeforeTranslate.current ?? fitScale(false)),
-      );
+      const fit = fitScale(true);
+      if (on) setTrBaseScale(fit);
+      setScale(on ? fit : (scaleBeforeTranslate.current ?? fitScale(false)));
       requestAnimationFrame(() => jump(current, false));
     });
     if (
@@ -1772,6 +1776,7 @@ function Reader({ id }: { id: string }) {
                         numPages={sizes.length}
                         width={Math.floor(s.width * scale)}
                         height={Math.floor(s.height * scale)}
+                        zoom={scale / trBaseScale}
                         text={tr.live[i + 1] ?? tr.saved[i + 1]}
                         busy={tr.busy.has(i + 1)}
                         error={tr.errors[i + 1]}
