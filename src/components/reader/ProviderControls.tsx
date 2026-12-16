@@ -1,12 +1,14 @@
 "use client";
 
-import { Plug, Settings } from "lucide-react";
-import { useState } from "react";
+import { Bug, Plug, Settings } from "lucide-react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import type { Provider } from "@/lib/reader/types";
 import { ConnectPanel, statusTone, useConnectState } from "./ConnectPanel";
 import { SettingsDialog } from "./SettingsDialog";
+import { BugReportDialog } from "./BugReportDialog";
+import { installErrorLog } from "./errorLog";
 import { useSettings } from "./settings";
 
 const LABEL: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
@@ -17,6 +19,9 @@ export function ProviderControls() {
   const { settings, update } = useSettings();
   const [open, setOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  // Keeps the page's recent errors for a bug report.
+  useEffect(installErrorLog, []);
   const conn = useConnectState(open || settingsOpen);
   const { state } = conn;
 
@@ -57,6 +62,15 @@ export function ProviderControls() {
       </button>
       <button
         type="button"
+        title="버그 제보"
+        aria-label="버그 제보"
+        onClick={() => setReportOpen(true)}
+        className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100"
+      >
+        <Bug className="size-4" />
+      </button>
+      <button
+        type="button"
         title="설정"
         aria-label="설정"
         onClick={() => setSettingsOpen(true)}
@@ -65,6 +79,7 @@ export function ProviderControls() {
         <Settings className="size-4" />
       </button>
       {settingsOpen && <SettingsDialog connect={conn.state} onClose={() => setSettingsOpen(false)} />}
+      {reportOpen && <BugReportDialog settings={settings} onClose={() => setReportOpen(false)} />}
       {/* Portal: headers use backdrop-blur, which would trap a fixed overlay inside them. */}
       {open && createPortal(<ConnectPanel conn={conn} onClose={() => setOpen(false)} />, document.body)}
     </div>

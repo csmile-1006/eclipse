@@ -27,6 +27,13 @@ Local PDF paper reader. Papers and all per-paper data live on disk in `~/Eclipse
 - `src/components/reader/` — UI
 - `extension/` — Chrome extension (MV3, plain JS). Its fixed ID (`key` in manifest.json) must match `EXTENSION_ID` in `src/lib/reader/local-only.ts`.
 
+## Bug reports
+The 🐞 button (`BugReportDialog`, `src/app/api/report/`) files GitHub issues on wngjs3/eclipse labelled `app-report`
+(with `gh` when signed in, else GitHub's prefilled new-issue page). Each body has what happened, steps, and
+diagnostics (commit, OS, browser, AI CLIs, settings, recent client errors). To work through them:
+`gh api 'repos/wngjs3/eclipse/issues?labels=app-report&state=open'` (REST; GraphQL `gh issue list` may be blocked),
+fix, and reference the issue in the commit (`Fixes #N`).
+
 ## Rules
 - Every API route calls `assertLocal()`; keep the server bound to 127.0.0.1.
 - Claude runs with `--tools ""` (only `Read` for figure images); Codex runs `--sandbox read-only`.
