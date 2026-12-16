@@ -241,6 +241,7 @@ function Reader({ id }: { id: string }) {
   const pageEls = useRef(new Map<number, HTMLDivElement>());
   const aborts = useRef(new Map<string, AbortController>());
   const restoredRef = useRef(false);
+  const restoredAt = useRef<{ page: number; at: number } | null>(null);
 
   // Load paper metadata, the PDF, page sizes; extract text once and save it locally.
   useEffect(() => {
@@ -621,8 +622,22 @@ function Reader({ id }: { id: string }) {
     // ?page=N (e.g. from a full-text search hit) wins over the last page read.
     const asked = Number(new URLSearchParams(window.location.search).get("page"));
     const target = Number.isInteger(asked) && asked >= 1 ? asked : paper.lastPage;
+    restoredAt.current = { page: target || 1, at: Date.now() };
     if (target > 1) requestAnimationFrame(() => jump(target, false));
   }, [fitDone, paper, jump]);
+
+  // A paper that already has translated pages opens with the translation shown (once per visit:
+  // closing it keeps it closed until the paper is opened again).
+  const hasSavedTranslation = Object.keys(tr.saved).length > 0;
+  const autoShownRef = useRef(false);
+  useEffect(() => {
+    if (autoShownRef.current || !hasSavedTranslation || !fitDone || !restoredAt.current || translateMode) return;
+    autoShownRef.current = true;
+    // Right after the restore, `page` hasn't caught up with the restored page yet.
+    const r = restoredAt.current;
+    toggleTranslateMode(true, undefined, Date.now() - r.at < 2000 ? r.page : undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once when both the pages and the saved translations are in
+  }, [hasSavedTranslation, fitDone, translateMode]);
 
   /** Fit pages to the width; in translation mode, page and translation share it. */
   const fitScale = (twoColumnsWanted: boolean) => {
@@ -980,8 +995,8 @@ function Reader({ id }: { id: string }) {
   // Zoom the translation view opened at: the side translation shows the chosen text size there and
   // grows / shrinks with the page as you zoom from it.
   const [trBaseScale, setTrBaseScale] = useState(DEFAULT_SCALE);
-  const toggleTranslateMode = (on: boolean, translatePage?: number) => {
-    const current = page;
+  const toggleTranslateMode = (on: boolean, translatePage?: number, stayAt?: number) => {
+    const current = stayAt ?? page;
     if (on && !translateMode) scaleBeforeTranslate.current = scale;
     setTranslateMode(on);
     if (on) setPanelOpen(false);
