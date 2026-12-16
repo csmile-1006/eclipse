@@ -15,7 +15,9 @@ interface VersionInfo {
 }
 
 const DISMISS_KEY = "eclipse.update.dismissed";
-const CHECK_EVERY = 3 * 3600_000;
+const CHECK_EVERY = 15 * 60_000;
+/** Settings → "업데이트 확인" sends the fresh result here so the notice shows right away. */
+export const UPDATE_INFO_EVENT = "eclipse:update-info";
 
 const getVersion = (refresh = false) =>
   fetch(`/api/version${refresh ? "?refresh=1" : ""}`, { cache: "no-store" }).then((r) =>
@@ -41,15 +43,36 @@ export function UpdateNotice() {
 
   useEffect(() => {
     let alive = true;
-    const check = () =>
+    let last = 0;
+    const check = () => {
+      last = Date.now();
       void getVersion()
         .then((v) => alive && v && setInfo(v))
         .catch(() => undefined);
+    };
     check();
     const t = setInterval(check, CHECK_EVERY);
+    // Coming back to Eclipse (another tab, another app) checks again, at most every 5 minutes.
+    const onVisible = () => document.visibilityState === "visible" && Date.now() - last > 5 * 60_000 && check();
+    const onInfo = (e: Event) => {
+      const v = (e as CustomEvent<VersionInfo>).detail;
+      try {
+        localStorage.removeItem(DISMISS_KEY);
+      } catch {
+        /* ignore */
+      }
+      setHidden(false);
+      setInfo(v);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    window.addEventListener(UPDATE_INFO_EVENT, onInfo);
     return () => {
       alive = false;
       clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+      window.removeEventListener(UPDATE_INFO_EVENT, onInfo);
     };
   }, []);
 

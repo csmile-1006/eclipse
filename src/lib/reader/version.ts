@@ -20,7 +20,8 @@ export interface VersionInfo {
 }
 
 const ROOT = process.cwd();
-const CHECK_EVERY = 3 * 3600_000;
+// GitHub is asked at most every 15 minutes (a `git ls-remote`; the compare API only when there is news).
+const CHECK_EVERY = 15 * 60_000;
 
 function git(args: string[], timeout = 15000): Promise<string> {
   return new Promise((resolve) =>

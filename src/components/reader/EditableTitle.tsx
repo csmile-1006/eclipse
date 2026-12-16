@@ -7,11 +7,11 @@ import { api } from "./client-api";
 /** Paper title in the reader header; click to rename (Enter saves, Esc cancels). */
 export function EditableTitle({ paper, onSaved }: { paper: PaperMeta | null; onSaved: (p: PaperMeta) => void }) {
   const [draft, setDraft] = useState<string | null>(null);
-  if (!paper) return <h1 className="min-w-0 flex-1 truncate text-sm font-medium text-gray-800">불러오는 중…</h1>;
+  if (!paper) return <h1 className="min-w-20 flex-1 lg:min-w-24 truncate text-sm font-medium text-gray-800">불러오는 중…</h1>;
   if (draft !== null)
     return (
       <form
-        className="min-w-0 flex-1"
+        className="min-w-20 flex-1 lg:min-w-24"
         onSubmit={(e) => {
           e.preventDefault();
           const t = draft.trim();
@@ -35,7 +35,7 @@ export function EditableTitle({ paper, onSaved }: { paper: PaperMeta | null; onS
       </form>
     );
   return (
-    <h1 className="min-w-0 flex-1">
+    <h1 className="min-w-20 flex-1 lg:min-w-24">
       <button
         type="button"
         onClick={() => setDraft(paper.title)}

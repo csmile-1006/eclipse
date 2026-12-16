@@ -1301,7 +1301,9 @@ function Reader({ id }: { id: string }) {
       className="reader-root flex h-dvh flex-col bg-[#eef0f3]"
     >
       {/* Toolbar */}
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-gray-200 bg-white px-3">
+      {/* Never wraps: on a narrower window the buttons drop their labels (names stay as tooltips) so the
+          paper title keeps room. */}
+      <header className="flex h-12 shrink-0 items-center gap-1 border-b border-gray-200 bg-white px-2 whitespace-nowrap lg:gap-2 lg:px-3">
         <button
           type="button"
           aria-label={leftOpen ? "왼쪽 패널 닫기" : "왼쪽 패널 열기"}
@@ -1320,12 +1322,12 @@ function Reader({ id }: { id: string }) {
           title="라이브러리로"
         >
           <EclipseMark className="size-5" />
-          <Library className="size-4 md:hidden" />
-          <span className="text-sm font-semibold max-md:hidden">
+          <Library className="size-4 2xl:hidden" />
+          <span className="text-sm font-semibold max-2xl:hidden">
             라이브러리
           </span>
         </Link>
-        <div className="h-5 w-px bg-gray-200" />
+        <div className="h-5 w-px bg-gray-200 max-lg:hidden" />
         <EditableTitle paper={paper} onSaved={setPaper} />
         {paper && (
           <PaperOrganize paper={paper} onOpen={() => setSaveOpen(true)} />
@@ -1429,7 +1431,7 @@ function Reader({ id }: { id: string }) {
           title="그림·표·수식 영역을 드래그해서 설명 받기"
         >
           <ScanSearch className="size-4" />
-          <span className="max-md:hidden">
+          <span className={capture ? "max-md:hidden" : "max-2xl:hidden"}>
             {capture ? "영역을 드래그하세요" : "그림 설명"}
           </span>
         </button>
@@ -1446,7 +1448,7 @@ function Reader({ id }: { id: string }) {
           title="페이지 옆에 번역을 나란히 보기"
         >
           <Languages className="size-4" />
-          <span className="max-md:hidden">페이지 번역</span>
+          <span className="max-xl:hidden">페이지 번역</span>
         </button>
         <button
           type="button"
@@ -1468,7 +1470,7 @@ function Reader({ id }: { id: string }) {
           aria-pressed={!!drawTool}
         >
           <PenLine className="size-4" />
-          <span className="max-md:hidden">필기</span>
+          <span className="max-2xl:hidden">필기</span>
         </button>
         <AutoHighlightMenu
           on={settings.autoHighlight}
@@ -1489,7 +1491,7 @@ function Reader({ id }: { id: string }) {
           }
           onSet={(v) => update({ autoHighlightSet: v })}
         />
-        <div className="h-5 w-px bg-gray-200" />
+        <div className="h-5 w-px bg-gray-200 max-lg:hidden" />
         <ProviderControls />
         {paper && (
           <ShareMenu

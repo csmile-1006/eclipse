@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { EXTENSION_ID } from "@/lib/reader/extension-id";
 import type { ConnectState, ModelOption, Provider } from "@/lib/reader/types";
 import { PROMPT_LIMIT, type PromptPrefs, type ReaderSettings, themeProps, useSettings } from "./settings";
+import { UPDATE_INFO_EVENT } from "./UpdateNotice";
 
 type Section = "basic" | "display" | "prompts";
 type Scope = "off" | "session" | "always";
@@ -86,6 +87,7 @@ export function SettingsDialog({ onClose, connect }: { onClose: () => void; conn
                 {label}
               </button>
             ))}
+            <VersionCheck />
           </nav>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {section === "basic" && <BasicSection connect={connect} />}
@@ -96,6 +98,43 @@ export function SettingsDialog({ onClose, connect }: { onClose: () => void; conn
       </div>
     </div>,
     document.body,
+  );
+}
+
+/** Current version and a "check for updates now" button (the notice also checks on its own). */
+function VersionCheck() {
+  const [state, setState] = useState<{ local: string | null; text: string; busy: boolean }>({ local: null, text: "", busy: false });
+  useEffect(() => {
+    fetch("/api/version", { cache: "no-store" })
+      .then((r) => (r.ok ? (r.json() as Promise<{ local: string | null }>) : null))
+      .then((v) => v && setState((s) => ({ ...s, local: v.local })))
+      .catch(() => undefined);
+  }, []);
+  const check = async () => {
+    setState((s) => ({ ...s, busy: true, text: "" }));
+    try {
+      const r = await fetch("/api/version?refresh=1", { cache: "no-store" });
+      const v = (await r.json()) as { local: string | null; remote: string | null; updateAvailable: boolean };
+      window.dispatchEvent(new CustomEvent(UPDATE_INFO_EVENT, { detail: v }));
+      setState({
+        local: v.local,
+        busy: false,
+        text: v.updateAvailable ? "새 버전이 있어요 — 왼쪽 아래 알림을 보세요" : v.remote ? "최신 버전이에요" : "GitHub에 연결하지 못했어요",
+      });
+    } catch {
+      setState((s) => ({ ...s, busy: false, text: "확인하지 못했어요" }));
+    }
+  };
+  return (
+    <div className="mt-6 border-t border-gray-100 px-4 pt-4 text-xs text-gray-500">
+      <p>
+        Eclipse <span className="font-mono">{state.local?.slice(0, 7) ?? "…"}</span>
+      </p>
+      <button type="button" disabled={state.busy} onClick={() => void check()} className="mt-1.5 font-medium text-violet-700 hover:underline disabled:opacity-50">
+        {state.busy ? "확인 중…" : "업데이트 확인"}
+      </button>
+      {state.text && <p className="mt-1 leading-5">{state.text}</p>}
+    </div>
   );
 }
 
