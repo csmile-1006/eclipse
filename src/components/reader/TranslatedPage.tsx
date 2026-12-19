@@ -6,6 +6,7 @@ import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import type { Highlight } from "@/lib/reader/types";
 import { findInNorm, parseAligned, type AlignedSeg } from "./alignment";
 import { InlineMarkdown } from "./Markdown";
+import { bodyFontSize, itemFontSize, readingOrder, type RawItem } from "./pdfText";
 
 /** A text item of the page in page fractions. */
 export interface Item {
@@ -61,13 +62,16 @@ export function pageText(pdf: PDFDocumentProxy, n: number): Promise<PageText> {
       norm += ch;
       map.push(i);
     };
-    const raw = tc.items.filter(
+    const all = tc.items.filter(
       (it): it is Extract<(typeof tc.items)[number], { str: string }> =>
         "str" in it,
     );
+    // In the order the stored page text has (the translated sentences are found in it); figure and table text
+    // (sometimes clipped away and invisible) isn't translated, so it isn't placed either.
+    const raw = readingOrder(all as RawItem[], await bodyFontSize(pdf)).prose.map((i) => all[i]);
     raw.forEach((it, k) => {
       const [a, b, c, d, e, f] = it.transform as number[];
-      const fontH = Math.hypot(a, b) || Math.abs(d) || 10;
+      const fontH = itemFontSize([a, b, c, d]);
       const rot = Math.abs(b) > Math.abs(a) * 0.2 || Math.abs(c) > Math.abs(d) * 0.2;
       const [x0, yBase] = vp.convertToViewportPoint(e, f) as number[];
       const width = it.width || it.str.length * fontH * 0.5;
@@ -99,9 +103,10 @@ const column = (b: Item) => (b.x >= 0.49 ? "R" : b.x + b.w <= 0.53 ? "L" : "F");
 
 /**
  * A sentence's lines in reading order; a loosely matched sentence can swallow text far away
- * (e.g. a footnote), so keep only the longest run of lines without a big vertical jump.
+ * (e.g. a footnote), so keep only the longest run of lines without a big vertical jump — and the other runs
+ * made of the sentence's own words (a sentence running on below a figure).
  */
-function mainRun(ids: number[], items: Item[]): number[] {
+function mainRun(ids: number[], items: Item[], own: (i: number) => boolean): number[] {
   if (ids.length < 2) return ids;
   const runs: number[][] = [[ids[0]]];
   for (let k = 1; k < ids.length; k++) {
@@ -113,7 +118,8 @@ function mainRun(ids: number[], items: Item[]): number[] {
     if (jump) runs.push([ids[k]]);
     else runs[runs.length - 1].push(ids[k]);
   }
-  return runs.reduce((a, b) => (b.length > a.length ? b : a));
+  const main = runs.reduce((a, b) => (b.length > a.length ? b : a));
+  return runs.flatMap((r) => (r === main || r.every(own) ? r : []));
 }
 
 /** Groups aligned sentences into paragraph blocks positioned over their source lines. */
@@ -142,7 +148,11 @@ export function buildBlocks(text: PageText, segs: AlignedSeg[]): Block[] {
         w.filter((x) => words.has(x) || ((x.length >= 3 || broken) && flat.includes(x))).length / w.length >= 0.5
       );
     });
-    return mainRun(ids, text.items);
+    const own = (i: number) => {
+      const w = text.strs[i].toLowerCase().match(/[a-z0-9]{2,}/g) ?? [];
+      return w.length >= 3 && w.every((x) => words.has(x));
+    };
+    return mainRun(ids, text.items, own);
   });
   const all = located.flat().map((i) => text.items[i]);
   const twoCol =
@@ -213,12 +223,38 @@ export function buildBlocks(text: PageText, segs: AlignedSeg[]): Block[] {
     g.parts.push({ i, t: seg.t });
     groups.set(key, g);
   });
-  const raw: Block[] = [];
+  // A paragraph with a figure placed in the middle of it (the text runs on below the figure) is one block per
+  // stretch of lines, so the translation doesn't cover the figure; each sentence goes where most of it is.
+  const pieces: { key: string; items: number[]; parts: { i: number; t: string }[]; heading: boolean }[] = [];
   for (const [key, g] of [...groups.entries()].sort(
     (a, b) => a[1].order - b[1].order,
   )) {
-    const items = [...g.items];
+    const items = [...g.items].sort((a, b) => text.items[a].y - text.items[b].y);
     if (!items.length) continue;
+    const hs = items.map((k) => text.items[k].h).sort((a, b) => a - b);
+    const lineH = hs[Math.floor(hs.length / 2)];
+    const runs: number[][] = [[items[0]]];
+    for (let n = 1; n < items.length; n++) {
+      const prev = runs[runs.length - 1];
+      const bottom = Math.max(...prev.map((k) => text.items[k].y + text.items[k].h));
+      if (text.items[items[n]].y - bottom > lineH * 2) runs.push([items[n]]);
+      else prev.push(items[n]);
+    }
+    if (runs.length === 1) {
+      pieces.push({ key, items, parts: g.parts, heading: g.heading });
+      continue;
+    }
+    const sets = runs.map((r) => new Set(r));
+    const parts = runs.map(() => [] as { i: number; t: string }[]);
+    for (const part of g.parts) {
+      const counts = sets.map((set) => located[part.i].filter((k) => set.has(k)).length);
+      parts[counts.indexOf(Math.max(...counts))].push(part);
+    }
+    runs.forEach((r, n) => pieces.push({ key: `${key}-${n}`, items: r, parts: parts[n], heading: g.heading }));
+  }
+  const raw: Block[] = [];
+  for (const g of pieces) {
+    const { key, items } = g;
     const bs = items.map((k) => text.items[k]);
     const x0 = Math.min(...bs.map((b) => b.x));
     const y0 = Math.min(...bs.map((b) => b.y));

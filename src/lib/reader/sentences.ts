@@ -3,24 +3,38 @@
 const SENTENCE_END =
   /(?<!\b(?:Fig|Figs|Eq|Eqs|Sec|Secs|Tab|Ref|Refs|No|Nos|vs|cf|al|resp|approx|Dr|Prof|Mr|Ms|St|Jr|Inc|Ltd|[A-Z]|e\.g|i\.e)\.)(?<!^[IVX]{1,5}\.)(?<!^(?:Fig|Figure|Table|Tab|Algorithm)\.?\s*\d+[.:])(?<=[.!?])\s+(?=[A-Z0-9(["“])/;
 
+/** Separates a page's prose from its figure/table text in the stored page text (see `pageTextOf`). */
+export const ASIDE_MARK = "\f";
+
+/** A line of its own in the stored page text: text after it doesn't continue the text before it. */
+export const BREAK_MARK = "\u2029";
+
+/** The prose of a stored page text: what page translation works on. */
+export const proseOf = (page: string) => page.split(ASIDE_MARK)[0];
+
 /**
- * Splits a page's extracted text into sentences — the units page translation works in.
+ * Splits a page's extracted text (its prose; figure and table text isn't translated) into sentences — the units page translation works in.
  * Shared by the server (numbered prompt) and the client (how many parts to translate in parallel).
  * Short title-like lines (headings) stay on their own.
  */
 export function pageSentences(page: string): string[] {
-  const lines = page
+  const lines = proseOf(page)
     // The arXiv stamp printed sideways in the margin ("arXiv:2610.36685v1 [cs.RO] 27 Oct 2026")
     // is extracted glued to the body text.
     .replace(/arXiv:\d{4}\.\d{4,5}(v\d+)?\s*\[[^\]\n]{1,24}\]\s*\d{1,2}\s+[A-Z][a-z]{2,8}\s+\d{4}/g, "\n")
     .replace(/([a-z])-\n([a-z])/g, "$1$2")
     .split("\n")
-    .map((l) => l.trim())
+    .map((l) => (l === BREAK_MARK ? l : l.trim()))
     .filter(Boolean);
   const blocks: string[] = [];
   let cur = "";
   for (let k = 0; k < lines.length; k++) {
     const line = lines[k];
+    if (line === BREAK_MARK) {
+      if (cur) blocks.push(cur);
+      cur = "";
+      continue;
+    }
     // A running header ("CHI '26, April 13–17, 2026, …, Kimin Lee") is the first line, and a footer is
     // a bare page number ("2", "2/14") on the last line; kept apart so they don't merge into the body.
     const header =

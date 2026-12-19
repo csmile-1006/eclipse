@@ -17,6 +17,9 @@ export type AiTask =
   | "ref-summary"
   | "auto-highlight";
 
+/** Version of the page-text extraction; 2 leaves out figure text. */
+export const TEXT_VERSION = 2;
+
 export interface PaperMeta {
   id: string;
   title: string;
@@ -27,6 +30,8 @@ export interface PaperMeta {
   lastOpenedAt: string | null;
   lastPage: number;
   hasText: boolean;
+  /** How the stored page text was extracted (`TEXT_VERSION`); older text is extracted again. */
+  textVersion?: number;
   /** Library organisation (all optional for papers saved by older versions). */
   folder?: string | null; // "Parent/Child" path
   tags?: string[];

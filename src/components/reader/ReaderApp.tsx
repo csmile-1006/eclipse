@@ -34,6 +34,9 @@ import type {
   Reference,
   ReferenceList,
 } from "@/lib/reader/types";
+import { TEXT_VERSION } from "@/lib/reader/types";
+import { proseOf } from "@/lib/reader/sentences";
+import { bodyFontSize, pageTextOf, type RawItem } from "./pdfText";
 import { matchReferences } from "@/lib/reader/references";
 import { AnswerCard, type CardState } from "./AnswerCard";
 import { CitationCard } from "./CitationCard";
@@ -206,6 +209,10 @@ function Reader({ id }: { id: string }) {
   const summaryState = useSummary(id, settings, textReady);
   const chatState = useChat(id, settings);
   const tr = usePageTranslations(id, settings);
+  const forgetTranslations = useRef(tr.forget);
+  useEffect(() => {
+    forgetTranslations.current = tr.forget;
+  }, [tr.forget]);
   const auto = useAutoHighlights(id, settings);
   const [linkPreview, setLinkPreview] = useState<{
     target: LinkTarget;
@@ -296,38 +303,40 @@ function Reader({ id }: { id: string }) {
         setPdf(doc);
         setSizes(s);
 
-        if (meta.hasText) {
+        if (meta.hasText && (meta.textVersion ?? 1) >= TEXT_VERSION) {
           setTextReady(true);
         } else {
+          // Text stored by an older version is extracted again (once). A page whose prose changed much (figure
+          // text, often invisible, left out) loses its translation too: it was made from that text.
+          const again = meta.hasText;
+          const before = again ? await api.getData.text(id).catch(() => [] as string[]) : [];
+          const body = await bodyFontSize(doc);
           const texts: string[] = [];
           for (let i = 1; i <= doc.numPages; i++) {
             setExtracting(`텍스트 추출 ${i}/${doc.numPages}`);
             const tc = await (await doc.getPage(i)).getTextContent();
-            const items = tc.items.filter((it) => "str" in it);
-            const sideways = (it: (typeof items)[number]) => {
-              const [a, b, c, d] = it.transform as number[];
-              return Math.abs(b) > Math.abs(a) * 0.2 || Math.abs(c) > Math.abs(d) * 0.2;
-            };
-            // Sideways text in the margin (the arXiv stamp) isn't body text — unless most of the page is
-            // sideways (a rotated table).
-            const total = items.reduce((n, it) => n + it.str.length, 0);
-            const turned = items.reduce((n, it) => n + (sideways(it) ? it.str.length : 0), 0);
-            const skipSideways = turned < total * 0.3;
-            let t = "";
-            let lastY: number | null = null;
-            for (const item of items) {
-              if (skipSideways && sideways(item)) continue;
-              const [a, b, , d, , f] = item.transform as number[];
-              const size = Math.hypot(a, b) || Math.abs(d) || 10;
-              // A jump elsewhere on the page with no line end in between (footnote → figure label) is a new line.
-              if (item.str && lastY !== null && Math.abs(f - lastY) > size * 1.5 && t && !t.endsWith("\n")) t += "\n";
-              if (item.str) lastY = f;
-              t += item.str + (item.hasEOL ? "\n" : "");
-            }
-            texts.push(t.replace(/[ \t]+\n/g, "\n").trim());
+            texts.push(pageTextOf(tc.items.filter((it) => "str" in it) as RawItem[], body));
           }
           if (cancelled) return;
           await api.putData(id, "text", texts);
+          if (again) {
+            const saved = await api.getData.translations(id).catch(() => ({}) as Record<string, string>);
+            const flat = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
+            const changed = texts.flatMap((t, i) => {
+              if (!saved[i + 1]) return [];
+              const removed = (before[i] ?? "").length - proseOf(t).length;
+              if (removed >= 300 || removed > (before[i] ?? "").length * 0.2) return [i + 1];
+              // Or its sentences no longer read as they did (a caption moved out of a sentence).
+              const prose = flat(proseOf(t));
+              const segs = parseAligned(saved[i + 1]) ?? [];
+              const lost = segs.filter((g) => flat(g.s) && !prose.includes(flat(g.s))).length;
+              return lost >= 3 && lost >= segs.length * 0.1 ? [i + 1] : [];
+            });
+            if (changed.length) forgetTranslations.current(changed);
+            setExtracting(null);
+            setTextReady(true);
+            return;
+          }
           const info = (await doc.getMetadata().catch(() => null))?.info as
             { Title?: string; Author?: string } | undefined;
           const pdfTitle = info?.Title?.trim();

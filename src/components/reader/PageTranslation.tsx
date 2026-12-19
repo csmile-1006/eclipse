@@ -31,12 +31,15 @@ export function usePageTranslations(paperId: string, settings: ReaderSettings) {
     settingsRef.current = settings;
   }, [settings]);
 
+  // Pages whose translation was dropped (their text changed) before the saved ones finished loading.
+  const forgotten = useRef(new Set<number>());
   useEffect(() => {
     api.getData
       .translations(paperId)
       .then((t) => {
-        savedRef.current = t;
-        setSaved(t);
+        const kept = Object.fromEntries(Object.entries(t).filter(([p]) => !forgotten.current.has(Number(p))));
+        savedRef.current = kept;
+        setSaved(kept);
       })
       .catch(() => undefined);
     const current = aborts.current;
@@ -137,6 +140,20 @@ export function usePageTranslations(paperId: string, settings: ReaderSettings) {
     [paperId, slot],
   );
 
+  /** Drops saved translations of these pages (made from text that has since been extracted differently). */
+  const forget = useCallback(
+    (pages: number[]) => {
+      pages.forEach((p) => forgotten.current.add(p));
+      const next = { ...savedRef.current };
+      for (const p of pages) delete next[p];
+      if (Object.keys(next).length === Object.keys(savedRef.current).length) return;
+      savedRef.current = next;
+      setSaved(next);
+      void api.putData(paperId, "translations", next).catch(() => undefined);
+    },
+    [paperId],
+  );
+
   /** Translates every page that has no translation yet, N at a time (Settings → 동시 번역), from `startAt` on. */
   const translateAll = useCallback(
     async (numPages: number, startAt = 1) => {
@@ -165,7 +182,7 @@ export function usePageTranslations(paperId: string, settings: ReaderSettings) {
     setBatch((b) => (b ? { ...b, running: false } : b));
   }, []);
 
-  return { saved, live, busy, errors, batch, translate, translateAll, stopAll };
+  return { saved, live, busy, errors, batch, translate, translateAll, stopAll, forget };
 }
 
 const FONT_SIZES = [14, 16, 18];

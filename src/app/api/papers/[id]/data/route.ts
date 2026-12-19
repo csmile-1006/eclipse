@@ -19,7 +19,7 @@ import {
   saveTranslations,
   updatePaper,
 } from "@/lib/reader/storage";
-import type { ChatMessage, ExplanationEntry } from "@/lib/reader/types";
+import { TEXT_VERSION, type ChatMessage, type ExplanationEntry } from "@/lib/reader/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -79,7 +79,7 @@ export async function PUT(request: NextRequest, ctx: RouteContext<"/api/papers/[
         const pages = body as string[];
         if (!Array.isArray(pages) || pages.some((p) => typeof p !== "string")) throw new Error("expected string[]");
         await savePageTexts(id, pages);
-        await updatePaper(id, { hasText: true, pages: pages.length });
+        await updatePaper(id, { hasText: true, textVersion: TEXT_VERSION, pages: pages.length });
         break;
       }
       case "summary": {
