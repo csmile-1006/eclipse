@@ -667,8 +667,8 @@ const PROMPT_FIELDS: { key: keyof PromptPrefs; title: string; chips?: string[]; 
   { key: "system", title: "시스템 프롬프트", chips: ["전체"], placeholder: "AI를 공부하는 컴퓨터공학과 학생입니다. 이론과 실제 구현을 함께 살피며 논문을 읽을 수 있도록 도와주세요" },
   { key: "explain", title: "설명 기능 프롬프트", chips: ["수식", "그림(figure)", "문단", "문장"], placeholder: "수식과 알고리즘은 직관을 먼저 설명하고 코드 구현과 연결해주세요" },
   { key: "keywords", title: "키워드 사전 프롬프트", placeholder: "영문 용어와 약어는 유지하고 논문에서 쓰인 의미를 설명해주세요" },
-  { key: "tldr", title: "3줄 요약 프롬프트", placeholder: "해결하려는 문제, 핵심 방법, 주요 결과를 한 줄씩 정리해주세요" },
-  { key: "summary", title: "요약 프롬프트", placeholder: "모델 구조, 학습 방법, 실험 설정, 결과와 한계를 중심으로 정리해주세요" },
+  { key: "tldr", title: "핵심 3줄 프롬프트", placeholder: "해결하려는 문제, 핵심 방법, 주요 결과를 한 줄씩 정리해주세요" },
+  { key: "summary", title: "상세 요약 프롬프트", placeholder: "모델 구조, 학습 방법, 실험 설정, 결과와 한계를 중심으로 정리해주세요" },
 ];
 
 function PromptsSection({ onSaved }: { onSaved: () => void }) {

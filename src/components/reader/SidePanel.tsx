@@ -119,7 +119,7 @@ export function SidePanel(props: Props) {
         "relative flex shrink-0 flex-col bg-white",
         bottom ? "w-full border-t border-gray-200" : "h-full border-l border-gray-200",
       )}
-      style={bottom ? { height: current } : { width: current }}
+      style={bottom ? { height: current } : { width: current, maxWidth: "100%" }}
     >
       <div
         role="separator"
@@ -229,7 +229,7 @@ function SummarySections({ summaryState: st, onJump, onLocateSource, paperId }: 
     return (
       <div className="flex flex-col items-start gap-3 px-5 py-8">
         <p className="text-sm leading-6 text-gray-600">
-          논문 전체를 읽고 <b>키워드 사전</b>, <b>3줄 요약</b>, <b>상세 요약</b>(문제·방법·결과·한계)을 만들어요. 결과는 로컬에 저장돼요.
+          논문 전체를 읽고 <b>키워드 사전</b>, <b>핵심 3줄</b>, <b>상세 요약</b>(문제·방법·결과·한계)을 만들어요. 결과는 로컬에 저장돼요.
         </p>
         {Object.values(errors).some(Boolean) && <p className="text-xs text-red-600">{Object.values(errors).find(Boolean)}</p>}
         <button
@@ -276,7 +276,7 @@ function SummarySections({ summaryState: st, onJump, onLocateSource, paperId }: 
         )}
       </Section>
       <Section
-        title="3줄 요약"
+        title="핵심 3줄"
         busy={busy.tldr}
         error={errors.tldr}
         copyText={tldr ?? undefined}
@@ -287,7 +287,7 @@ function SummarySections({ summaryState: st, onJump, onLocateSource, paperId }: 
         <Markdown className={cn("text-[14px]", busy.tldr && "reader-caret")}>{tldr ?? ""}</Markdown>
       </Section>
       <Section
-        title="요약"
+        title="상세 요약"
         busy={busy.summary}
         error={errors.summary}
         copyText={summary ? stripSources(summary) : undefined}

@@ -45,7 +45,7 @@ export function AutoHighlightMenu({
   }, [open]);
 
   return (
-    <div className="relative" ref={ref}>
+    <div className="tight-5 relative" ref={ref}>
       <button
         type="button"
         disabled={disabled}
@@ -59,7 +59,7 @@ export function AutoHighlightMenu({
         )}
       >
         <Highlighter className="size-4" />
-        <span className="max-2xl:hidden">자동 하이라이트</span>
+        <span className="tight-1 max-2xl:hidden">자동 하이라이트</span>
         {busy > 0 && <span className="size-1.5 animate-pulse rounded-full bg-current" />}
       </button>
       {open && (

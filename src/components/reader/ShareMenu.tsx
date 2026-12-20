@@ -143,7 +143,7 @@ export function ShareMenu({
   };
 
   return (
-    <div className="relative" ref={ref}>
+    <div className="tight-7 relative" ref={ref}>
       {bibOpen && <BibtexDialog paper={paper} onClose={() => setBibOpen(false)} />}
       <button
         type="button"

@@ -35,7 +35,7 @@ export function EditableTitle({ paper, onSaved }: { paper: PaperMeta | null; onS
       </form>
     );
   return (
-    <h1 className="min-w-20 flex-1 lg:min-w-24">
+    <h1 className="min-w-16 flex-1 lg:min-w-24">
       <button
         type="button"
         onClick={() => setDraft(paper.title)}

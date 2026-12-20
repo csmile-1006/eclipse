@@ -22,7 +22,14 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import "pdfjs-dist/web/pdf_viewer.css";
 import "./browserCompat";
@@ -95,6 +102,7 @@ import {
   PageRow,
 } from "./PageRow";
 import { useLatest } from "./useLatest";
+import { useTightBar } from "./useTightBar";
 import { noteScroll } from "./scrollCalm";
 import { isWebKit } from "./browserCompat";
 import { loadPdfjs } from "./pdfjs";
@@ -258,6 +266,8 @@ function Reader({ id }: { id: string }) {
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const barRef = useRef<HTMLElement | null>(null);
+  useTightBar(barRef);
   const pageEls = useRef(new Map<number, HTMLDivElement>());
   const aborts = useRef(new Map<string, AbortController>());
   const restoredRef = useRef(false);
@@ -393,15 +403,6 @@ function Reader({ id }: { id: string }) {
       .then(setReferences)
       .catch(() => setReferences({ style: "none", items: [] }));
   }, [textReady, id]);
-
-  // Fit width on first load.
-  useEffect(() => {
-    if (fitDone || sizes.length === 0 || !scrollRef.current) return;
-    const avail = scrollRef.current.clientWidth - 64;
-    const fit = Math.max(0.5, Math.min(2, avail / sizes[0].width));
-    setScale(Math.round(fit * 100) / 100);
-    setFitDone(true);
-  }, [sizes, fitDone]);
 
   const clearChatSeed = useCallback(() => setChatSeed(null), []);
 
@@ -640,6 +641,39 @@ function Reader({ id }: { id: string }) {
     const fit = (twoColumns ? avail / 2 : avail) / sizes[0].width;
     return Math.round(Math.max(0.5, Math.min(2, fit)) * 100) / 100;
   };
+  /**
+   * A paper opens fitted to the width and stays so when a panel opens, the window changes or a tablet is turned,
+   * until the reader picks another zoom.
+   */
+  const followWidth = useRef(true);
+  /** The place in the text to come back to once a new zoom is laid out: a page, and how far down it. */
+  const placeRef = useRef<{ n: number; at: number } | null>(null);
+  const refit = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    refit.current = () => {
+      const root = scrollRef.current;
+      if (!root || !followWidth.current) return;
+      const next = fitScale(translateMode);
+      if (translateMode) setTrBaseScale(next);
+      if (next === scale) return;
+      let n = 1;
+      while ((pageEls.current.get(n + 1)?.offsetTop ?? Infinity) <= root.scrollTop + 1) n++;
+      const el = pageEls.current.get(n);
+      if (el) placeRef.current = { n, at: (root.scrollTop - el.offsetTop) / el.offsetHeight };
+      setScale(next);
+    };
+  });
+  useLayoutEffect(() => {
+    const place = placeRef.current;
+    placeRef.current = null;
+    const el = place && pageEls.current.get(place.n);
+    if (el && scrollRef.current) scrollRef.current.scrollTop = el.offsetTop + place.at * el.offsetHeight;
+  }, [scale]);
+  useEffect(() => {
+    if (fitDone || sizes.length === 0 || !scrollRef.current) return;
+    refit.current();
+    setFitDone(true);
+  }, [sizes, fitDone]);
   // ---- linking translated sentences ↔ source sentences ----
   const segsOf = (p: number) => parseAligned(tr.live[p] ?? tr.saved[p]);
   const linkFromTranslation = (p: number, idx: number | null, pin: boolean) => {
@@ -980,7 +1014,11 @@ function Reader({ id }: { id: string }) {
   const [trBaseScale, setTrBaseScale] = useState(DEFAULT_SCALE);
   const toggleTranslateMode = (on: boolean, translatePage?: number, stayAt?: number) => {
     const current = stayAt ?? page;
-    if (on && !translateMode) scaleBeforeTranslate.current = scale;
+    // The translation always opens fitted; a zoom picked before comes back when it is closed.
+    if (on && !translateMode) {
+      scaleBeforeTranslate.current = followWidth.current ? null : scale;
+      followWidth.current = true;
+    } else if (!on) followWidth.current = scaleBeforeTranslate.current === null;
     setTranslateMode(on);
     if (on) setPanelOpen(false);
     setCards([]);
@@ -1001,7 +1039,8 @@ function Reader({ id }: { id: string }) {
   };
 
   // Keep the current page in view when zooming.
-  const zoomTo = (next: number) => {
+  const zoomTo = (next: number, fitted = false) => {
+    followWidth.current = fitted;
     const current = page;
     setScale(next);
     setCards([]);
@@ -1020,7 +1059,17 @@ function Reader({ id }: { id: string }) {
     const scroller = scrollRef.current;
     const row = contentRef.current?.firstElementChild as HTMLElement | null;
     if (!scroller || !row) return;
+    let fitted = scroller.clientWidth;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const measure = () => {
+      // A scrollbar coming or going is no new width, else page and scrollbar could chase each other.
+      if (Math.abs(scroller.clientWidth - fitted) > 18) {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          fitted = scroller.clientWidth;
+          refit.current();
+        }, 120);
+      }
       layoutRef.current = {
         tops: sizes.map((_, i) => pageEls.current.get(i + 1)?.offsetTop ?? 0),
         height: scroller.clientHeight,
@@ -1033,13 +1082,17 @@ function Reader({ id }: { id: string }) {
     watch.observe(scroller);
     watch.observe(row);
     if (contentRef.current) watch.observe(contentRef.current);
-    return () => watch.disconnect();
+    return () => {
+      if (timer) clearTimeout(timer);
+      watch.disconnect();
+    };
   }, [sizes]);
   useZoomGestures(
     scrollRef,
     contentRef,
     scale,
     (n) => {
+      followWidth.current = false;
       setScale(n);
       setCards([]);
       setPopup(null);
@@ -1108,15 +1161,6 @@ function Reader({ id }: { id: string }) {
       document.removeEventListener("selectionchange", onChange);
     };
   }, []);
-  // Turning a tablet: fit the page to the new width.
-  useEffect(() => {
-    if (!window.matchMedia("(any-pointer: coarse)").matches) return;
-    const upright = window.matchMedia("(orientation: portrait)");
-    const refit = () => setTimeout(() => setFitDone(false), 150);
-    upright.addEventListener("change", refit);
-    return () => upright.removeEventListener("change", refit);
-  }, []);
-
   // Click: highlight or citation under the pointer. Drag: selection popup.
   const onMouseUp = (e: React.MouseEvent) => {
     if (capture || drawTool) return;
@@ -1397,12 +1441,15 @@ function Reader({ id }: { id: string }) {
     <div
       {...themeProps(settings)}
       // Pinching zooms the paper (useZoomGestures), never the whole window.
-      className="reader-root flex h-dvh flex-col bg-[#eef0f3] [touch-action:pan-x_pan-y]"
+      className="reader-root flex h-dvh flex-col overflow-hidden bg-[#eef0f3] [touch-action:pan-x_pan-y]"
     >
       {/* Toolbar */}
       {/* Never wraps: on a narrower window the buttons drop their labels (names stay as tooltips) so the
-          paper title keeps room. */}
-      <header className="flex h-12 shrink-0 items-center gap-1 border-b border-gray-200 bg-white px-2 whitespace-nowrap lg:gap-2 lg:px-3">
+          paper title keeps room, and parts marked tight-… go when it would still be too wide. */}
+      <header
+        ref={barRef}
+        className="reader-bar flex h-12 shrink-0 items-center gap-1 border-b border-gray-200 bg-white px-2 whitespace-nowrap lg:gap-2 lg:px-3"
+      >
         <button
           type="button"
           aria-label={leftOpen ? "왼쪽 패널 닫기" : "왼쪽 패널 열기"}
@@ -1421,43 +1468,43 @@ function Reader({ id }: { id: string }) {
           title="라이브러리로"
         >
           <EclipseMark className="size-5" />
-          <Library className="size-4 2xl:hidden" />
-          <span className="text-sm font-semibold max-2xl:hidden">
+          <Library className="tight-7 size-4 2xl:hidden" />
+          <span className="tight-1 text-sm font-semibold max-2xl:hidden">
             라이브러리
           </span>
         </Link>
-        <div className="h-5 w-px bg-gray-200 max-lg:hidden" />
+        <div className="tight-1 h-5 w-px bg-gray-200 max-lg:hidden" />
         <EditableTitle paper={paper} onSaved={setPaper} />
         {paper && (
           <PaperOrganize paper={paper} onOpen={() => setSaveOpen(true)} />
         )}
 
-        <div className="flex items-center gap-1 rounded-lg border border-gray-200 px-1 text-xs">
+        <div className="tight-7 flex items-center gap-1 rounded-lg border border-gray-200 px-1 text-xs">
           <button
             type="button"
             aria-label="축소"
             onClick={() => zoomStep(-1)}
-            className="rounded p-1 hover:bg-gray-100 max-lg:hidden"
+            className="tight-2 rounded p-1 hover:bg-gray-100"
           >
             <Minus className="size-3.5" />
           </button>
           <ZoomMenu
             scale={scale}
             onPick={(z) => zoomTo(z)}
-            onFitWidth={() => zoomTo(fitScale(translateMode))}
+            onFitWidth={() => zoomTo(fitScale(translateMode), true)}
             onFitPage={() => zoomTo(fitPage())}
           />
           <button
             type="button"
             aria-label="확대"
             onClick={() => zoomStep(1)}
-            className="rounded p-1 hover:bg-gray-100 max-lg:hidden"
+            className="tight-2 rounded p-1 hover:bg-gray-100"
           >
             <Plus className="size-3.5" />
           </button>
         </div>
         <form
-          className="flex items-center gap-1 rounded-lg border border-gray-200 px-1 text-xs"
+          className="tight-7 flex items-center gap-1 rounded-lg border border-gray-200 px-1 text-xs"
           onSubmit={(e) => {
             e.preventDefault();
             const n = Math.max(
@@ -1472,7 +1519,7 @@ function Reader({ id }: { id: string }) {
             type="button"
             aria-label="이전 페이지"
             onClick={() => jump(Math.max(1, page - 1))}
-            className="rounded p-1 hover:bg-gray-100"
+            className="tight-3 rounded p-1 hover:bg-gray-100"
           >
             <ChevronLeft className="size-3.5" />
           </button>
@@ -1488,7 +1535,7 @@ function Reader({ id }: { id: string }) {
             type="button"
             aria-label="다음 페이지"
             onClick={() => jump(Math.min(numPages, page + 1))}
-            className="rounded p-1 hover:bg-gray-100"
+            className="tight-3 rounded p-1 hover:bg-gray-100"
           >
             <ChevronRight className="size-3.5" />
           </button>
@@ -1500,7 +1547,7 @@ function Reader({ id }: { id: string }) {
           aria-label="본문 검색"
           onClick={() => setSearch((s) => ({ ...s, open: !s.open }))}
           className={cn(
-            "rounded-lg p-1.5 hover:bg-gray-100",
+            "tight-5 rounded-lg p-1.5 hover:bg-gray-100",
             search.open ? "text-violet-700" : "text-gray-500",
           )}
         >
@@ -1511,7 +1558,7 @@ function Reader({ id }: { id: string }) {
           title="단축키 (?)"
           aria-label="단축키"
           onClick={() => setShowHelp(true)}
-          className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 max-xl:hidden"
+          className="tight-1 rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 max-xl:hidden"
         >
           <Keyboard className="size-4" />
         </button>
@@ -1522,7 +1569,7 @@ function Reader({ id }: { id: string }) {
             setPopup(null);
           }}
           className={cn(
-            "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium",
+            "tight-4 flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium",
             capture
               ? "bg-violet-600 text-white"
               : "text-gray-700 hover:bg-gray-100",
@@ -1530,7 +1577,7 @@ function Reader({ id }: { id: string }) {
           title="그림·표·수식 영역을 드래그해서 설명 받기"
         >
           <ScanSearch className="size-4" />
-          <span className={capture ? "max-md:hidden" : "max-2xl:hidden"}>
+          <span className={cn("tight-1", capture ? "max-md:hidden" : "max-2xl:hidden")}>
             {capture ? "영역을 드래그하세요" : "그림 설명"}
           </span>
         </button>
@@ -1547,7 +1594,7 @@ function Reader({ id }: { id: string }) {
           title="페이지 옆에 번역을 나란히 보기"
         >
           <Languages className="size-4" />
-          <span className="max-xl:hidden">페이지 번역</span>
+          <span className="tight-1 max-xl:hidden">페이지 번역</span>
         </button>
         <button
           type="button"
@@ -1567,7 +1614,7 @@ function Reader({ id }: { id: string }) {
           aria-pressed={!!drawTool}
         >
           <PenLine className="size-4" />
-          <span className="max-2xl:hidden">필기</span>
+          <span className="tight-1 max-2xl:hidden">필기</span>
         </button>
         <AutoHighlightMenu
           on={settings.autoHighlight}
@@ -1588,8 +1635,8 @@ function Reader({ id }: { id: string }) {
           }
           onSet={(v) => update({ autoHighlightSet: v })}
         />
-        <div className="h-5 w-px bg-gray-200 max-lg:hidden" />
-        <ProviderControls tight />
+        <div className="tight-1 h-5 w-px bg-gray-200 max-lg:hidden" />
+        <ProviderControls />
         {paper && (
           <ShareMenu
             paper={paper}
@@ -2024,7 +2071,7 @@ function Reader({ id }: { id: string }) {
           const k = e.key;
           if (mod && (k === "=" || k === "+")) return (zoomStep(1), true);
           if (mod && k === "-") return (zoomStep(-1), true);
-          if (mod && k === "0") return (zoomTo(fitScale(translateMode)), true);
+          if (mod && k === "0") return (zoomTo(fitScale(translateMode), true), true);
           if (mod && (k === "f" || k === "F"))
             return (setSearch((s) => ({ ...s, open: true })), true);
           if (mod && drawTool && (k === "z" || k === "Z"))
