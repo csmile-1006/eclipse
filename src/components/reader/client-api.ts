@@ -9,10 +9,14 @@ import type {
   PaperMeta,
   Provider,
   ReferenceList,
+  XStatus,
   ZoteroStatus,
 } from "@/lib/reader/types";
 
 export type DocKind = "highlights" | "references" | "keywords" | "tldr" | "refsummaries" | "autohl" | "note" | "drawings" | "related" | "chats" | "zotero";
+
+/** Lists that several devices change at the same time (see useSharedList). */
+export type ListKind = "highlights" | "drawings";
 
 /** A paper's BibTeX as the API returns it. */
 export interface BibEntry {
@@ -26,10 +30,22 @@ export interface BibEntry {
   complete?: boolean;
 }
 
+/** A computer that fell asleep doesn't refuse a request, it just never answers: give up after this many ms. */
+const ASLEEP = 12_000;
+
+export class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error ?? `HTTP ${res.status}`);
+    throw new HttpError(body?.error ?? `HTTP ${res.status}`, res.status);
   }
   return (await res.json()) as T;
 }
@@ -109,13 +125,31 @@ export const api = {
   },
   getDoc: <T>(id: string, kind: DocKind) =>
     fetch(`/api/papers/${id}/data?kind=${kind}`, { cache: "no-store" }).then((r) => json<T | null>(r)),
-  putDoc: async (id: string, kind: DocKind, body: unknown) => {
+  /** `over`: only replace this version of the document (else error 409). Returns the new version. */
+  putDoc: async (id: string, kind: DocKind, body: unknown, over?: string | null) => {
     const r = await fetch(`/api/papers/${id}/data?kind=${kind}`, {
       method: "PUT",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(over ? { "if-match": over } : {}) },
       body: JSON.stringify(body),
     });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    if (!r.ok) throw new HttpError(`HTTP ${r.status}`, r.status);
+    return r.headers.get("etag");
+  },
+  /** The document with its version; null while it is still `version`. */
+  getDocSince: async <T>(id: string, kind: DocKind, version: string | null): Promise<{ value: T | null; version: string | null } | null> => {
+    const r = await fetch(`/api/papers/${id}/data?kind=${kind}`, { cache: "no-store", headers: version ? { "if-none-match": version } : {}, signal: AbortSignal.timeout(ASLEEP) });
+    if (r.status === 304) return null;
+    return { value: await json<T | null>(r), version: r.headers.get("etag") };
+  },
+  changeList: async (id: string, kind: ListKind, change: { put: { id: string }[]; remove: string[] }) => {
+    const r = await fetch(`/api/papers/${id}/data?kind=${kind}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(change),
+      signal: AbortSignal.timeout(ASLEEP),
+    });
+    if (!r.ok) throw new HttpError(`HTTP ${r.status}`, r.status);
+    return { before: r.headers.get("x-version-before"), after: r.headers.get("etag") };
   },
   references: (id: string, refresh = false) =>
     fetch(`/api/papers/${id}/references${refresh ? "?refresh=1" : ""}`, { cache: "no-store" }).then((r) =>
@@ -142,6 +176,20 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ action, ...extra }),
     }).then((r) => json<ZoteroStatus>(r)),
+  x: () => fetch("/api/x", { cache: "no-store" }).then((r) => json<XStatus>(r)),
+  xAction: (action: "disconnect" | "sync", force = false) =>
+    fetch("/api/x", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action, force }),
+    }).then((r) => json<XStatus>(r)),
+  /** The X page to approve access on. */
+  xConnect: (clientId: string) =>
+    fetch("/api/x", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "connect", clientId }),
+    }).then((r) => json<{ url: string }>(r)),
   connect: (fresh = false) =>
     fetch(`/api/connect${fresh ? "?fresh=1" : ""}`, { cache: "no-store" }).then((r) => json<ConnectState>(r)),
   connectAction: (provider: Provider, action: "login" | "login-device" | "code" | "cancel" | "logout", code?: string) =>

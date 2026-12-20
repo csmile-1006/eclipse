@@ -1,14 +1,15 @@
 "use client";
 
-import { FileText, Languages, Layers, LibraryBig, Lightbulb, Loader2, Moon, Sigma, Type, X } from "lucide-react";
+import { Bookmark, FileText, Languages, Layers, LibraryBig, Lightbulb, Loader2, Moon, Sigma, Type, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import { EXTENSION_ID } from "@/lib/reader/extension-id";
 import type { ConnectState, ModelOption, Provider } from "@/lib/reader/types";
+import { api } from "./client-api";
 import { PROMPT_LIMIT, type PromptPrefs, type ReaderSettings, themeProps, useSettings } from "./settings";
 import { UPDATE_INFO_EVENT } from "./UpdateNotice";
-import { useZotero } from "./useZotero";
+import { useXBookmarks, useZotero } from "./useSync";
 
 type Section = "basic" | "display" | "prompts";
 type Scope = "off" | "session" | "always";
@@ -245,6 +246,7 @@ function BasicSection({ connect }: { connect: ConnectState | null }) {
         )}
       </Row>
       <ZoteroRow />
+      <XRow />
       <Row icon={Languages} title="언어" desc="AI 답변·번역·요약에 쓸 언어를 선택하세요.">
         <select
           value={settings.lang}
@@ -444,6 +446,134 @@ function ZoteroRow() {
             />
             <button type="submit" disabled={busy || !dir.trim()} className="rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 disabled:opacity-50">
               연동
+            </button>
+          </div>
+        </form>
+      )}
+      {problem && <p className="mt-2 text-sm text-red-600">{problem}</p>}
+    </Row>
+  );
+}
+
+const linkClass = "font-medium text-violet-700 hover:underline disabled:opacity-50";
+
+function XRow() {
+  const { status: x, act } = useXBookmarks();
+  const [clientId, setClientId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const run = async (what: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await what();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const problem = error ?? x?.error;
+  return (
+    <Row
+      icon={Bookmark}
+      title="X 북마크 연동"
+      desc="X(트위터)에서 북마크한 글 속 arXiv 논문을 찾아 PDF째 라이브러리에 넣어요. 라이브러리를 열 때마다 새 북마크를 자동으로 확인하고, X에는 아무것도 쓰지 않아요."
+      right={
+        x?.connected && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void run(() => act("disconnect"))}
+            className="rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+          >
+            연결 끊기
+          </button>
+        )
+      }
+    >
+      {x?.connected && (
+        <div className="space-y-2 text-sm text-gray-500" data-x-status>
+          <p className="flex flex-wrap items-center gap-2">
+            {x.running ? (
+              <>
+                <Loader2 className="size-4 animate-spin" />
+                {x.phase === "bookmarks" ? `북마크 읽는 중${x.read ? ` ${x.read}개` : "…"}` : `논문 가져오는 중 ${x.done}/${x.total}`}
+              </>
+            ) : (
+              <>
+                {x.username && <b className="font-medium text-gray-700">@{x.username}</b>}
+                북마크 {x.posts}개에서 논문 {x.papers}편
+                {x.lastSync && <span className="text-gray-400">· 마지막 확인 {new Date(x.lastSync).toLocaleString("ko-KR")}</span>}
+                <button type="button" disabled={busy} onClick={() => void run(() => act("sync", true))} className={linkClass}>
+                  지금 확인
+                </button>
+              </>
+            )}
+          </p>
+          {!x.running && x.waiting > 0 && <p>{x.waiting}편은 아직 PDF를 받지 못했어요. 다음에 확인할 때 다시 시도해요.</p>}
+          {x.noLink.length > 0 && (
+            <details>
+              <summary className="cursor-pointer">arXiv 링크를 찾지 못한 글 {x.noLink.length}개</summary>
+              <p className="mt-2 text-xs text-gray-400">링크가 답글이나 이미지에만 있을 수 있어요. 글을 열어 확인하고, 논문 링크는 라이브러리 위쪽 칸에 붙여넣으세요.</p>
+              <ul className="mt-2 max-h-60 space-y-1 overflow-y-auto rounded-xl border border-gray-100 p-3">
+                {x.noLink.map((p) => (
+                  <li key={p.id} className="truncate">
+                    <a href={`https://x.com/i/status/${p.id}`} target="_blank" rel="noreferrer" className="hover:text-violet-700 hover:underline">
+                      {p.text || "(글 없이 이미지·링크만 있는 글)"}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+      {x && !x.connected && (
+        <form
+          className="text-sm text-gray-500"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(async () => {
+              window.location.href = (await api.xConnect(clientId)).url;
+            });
+          }}
+        >
+          <ol className="list-decimal space-y-1.5 pl-5 leading-6">
+            <li>
+              <a href="https://console.x.com" target="_blank" rel="noreferrer" className={linkClass}>
+                X 개발자 콘솔
+              </a>
+              에 북마크를 쓰는 X 계정으로 로그인해 앱을 만들고 크레딧을 충전해요. 본인 북마크는 1,000개를 읽는 데 약 $1예요.
+            </li>
+            <li>
+              앱의 사용자 인증(OAuth 2.0) 설정에서 권한은 <b>Read</b>, 앱 종류는 <b>Native App</b>으로 고르고, Callback URL에 아래 주소를 넣어요.
+              <span className="mt-1 flex items-center gap-2">
+                <code className="min-w-0 truncate rounded bg-gray-50 px-2 py-0.5 font-mono text-xs text-gray-700">{x.callback}</code>
+                <button
+                  type="button"
+                  className={linkClass}
+                  onClick={() => void navigator.clipboard.writeText(x.callback).then(() => setCopied(true), () => setError("주소를 복사하지 못했어요. 직접 선택해 복사해 주세요."))}
+                >
+                  {copied ? "복사됨" : "복사"}
+                </button>
+              </span>
+            </li>
+            <li>앱의 OAuth 2.0 Client ID를 붙여넣고 연결해요. Client Secret은 필요 없어요.</li>
+          </ol>
+          <div className="mt-3 flex gap-2">
+            <input
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              placeholder="OAuth 2.0 Client ID"
+              aria-label="X OAuth 2.0 Client ID"
+              autoComplete="off"
+              spellCheck={false}
+              className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm outline-none focus:border-violet-400"
+            />
+            <button type="submit" disabled={busy || !clientId.trim()} className="rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 disabled:opacity-50">
+              X에 연결
             </button>
           </div>
         </form>

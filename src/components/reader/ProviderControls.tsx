@@ -14,8 +14,8 @@ import { useSettings } from "./settings";
 const LABEL: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
 const DOT = { ok: "bg-emerald-500", login: "bg-amber-400", missing: "bg-red-400", unknown: "bg-gray-300" } as const;
 
-/** Claude / Codex switch with connection dots, current model, and the "AI 연동" panel. */
-export function ProviderControls() {
+/** Claude / Codex switch with connection dots, current model, and the "AI 연동" panel. `tight`: a crowded bar. */
+export function ProviderControls({ tight = false }: { tight?: boolean }) {
   const { settings, update } = useSettings();
   const [open, setOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -64,14 +64,14 @@ export function ProviderControls() {
         )}
       >
         <Plug className="size-3.5" />
-        <span className={cn("whitespace-nowrap", !needsSetup && "max-2xl:hidden")}>{needsSetup ? "연동 필요" : "AI 연동"}</span>
+        <span className={cn("whitespace-nowrap", needsSetup ? tight && "max-lg:hidden" : "max-2xl:hidden")}>{needsSetup ? "연동 필요" : "AI 연동"}</span>
       </button>
       <button
         type="button"
         title="버그 제보"
         aria-label="버그 제보"
         onClick={() => setReportOpen(true)}
-        className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100"
+        className={cn("rounded-lg p-1.5 text-gray-500 hover:bg-gray-100", tight && "max-lg:hidden")}
       >
         <Bug className="size-4" />
       </button>

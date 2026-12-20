@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { penActive } from "./Drawing";
 
 export const MIN_SCALE = 0.4;
 export const MAX_SCALE = 4;
@@ -10,7 +11,9 @@ const clamp = (v: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, v));
  * Pinch-to-zoom for the page scroller: trackpad pinch (Chrome/Edge/Firefox send ctrl+wheel),
  * Safari gesture events, and two-finger touch. While the fingers move the pages are scaled with a
  * CSS transform (cheap); when the gesture settles the real scale is committed and the point under
- * the fingers stays in place.
+ * the fingers stays in place. One finger scrolls up and down (the browser does that) or, where the pages are
+ * wider than the screen, sideways: one or the other, so a page doesn't swing while reading down. The touch listeners
+ * are passive (what the browser may do itself is said by `touch-action`): otherwise every scroll waits for scripts.
  */
 export function useZoomGestures(
   scrollRef: React.RefObject<HTMLDivElement | null>,
@@ -91,7 +94,7 @@ export function useZoomGestures(
       step(Math.exp(-dy * 0.01), e.clientX, e.clientY, 180);
     };
 
-    // Safari (macOS) trackpad pinch.
+    // Safari (macOS) trackpad pinch. An iPad reports the same pinch as touches, below.
     let gestureStart = 1;
     const onGestureStart = (e: Event) => {
       e.preventDefault();
@@ -107,12 +110,24 @@ export function useZoomGestures(
     // Two-finger touch pinch (tablets, touch screens).
     let lastDist = 0;
     const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    let drag: { x: number; y: number; sideways: boolean | null } | null = null;
     const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length === 2) lastDist = dist(e.touches);
+      const drawing = (e.target as Element).closest?.("[data-drawing].touch-none"); // the finger writes
+      drag = e.touches.length === 1 && !penActive() && !drawing && getComputedStyle(scroller).overflowX !== "hidden" ? { x: e.touches[0].clientX, y: e.touches[0].clientY, sideways: null } : null;
+      // The pen and the hand resting beside it are no pinch.
+      if (e.touches.length === 2 && !penActive()) lastDist = dist(e.touches);
     };
     const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length !== 2 || !lastDist) return;
-      e.preventDefault();
+      if (drag && e.touches.length === 1) {
+        const { clientX: x, clientY: y } = e.touches[0];
+        if (drag.sideways === null && Math.hypot(x - drag.x, y - drag.y) > 8) drag.sideways = Math.abs(x - drag.x) > Math.abs(y - drag.y);
+        if (drag.sideways) {
+          scroller.scrollLeft -= x - drag.x;
+          drag.x = x;
+        }
+        return;
+      }
+      if (e.touches.length !== 2 || !lastDist || penActive()) return;
       const d = dist(e.touches);
       const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
       const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
@@ -120,15 +135,20 @@ export function useZoomGestures(
       lastDist = d;
     };
     const onTouchEnd = (e: TouchEvent) => {
+      drag = null;
       if (e.touches.length < 2) lastDist = 0;
     };
 
     scroller.addEventListener("wheel", onWheel, { passive: false });
-    scroller.addEventListener("gesturestart", onGestureStart as EventListener, { passive: false } as AddEventListenerOptions);
-    scroller.addEventListener("gesturechange", onGestureChange as EventListener, { passive: false } as AddEventListenerOptions);
+    const trackpad = !("ontouchstart" in window);
+    if (trackpad) {
+      scroller.addEventListener("gesturestart", onGestureStart as EventListener, { passive: false } as AddEventListenerOptions);
+      scroller.addEventListener("gesturechange", onGestureChange as EventListener, { passive: false } as AddEventListenerOptions);
+    }
     scroller.addEventListener("touchstart", onTouchStart, { passive: true });
-    scroller.addEventListener("touchmove", onTouchMove, { passive: false });
+    scroller.addEventListener("touchmove", onTouchMove, { passive: true });
     scroller.addEventListener("touchend", onTouchEnd);
+    scroller.addEventListener("touchcancel", onTouchEnd);
     return () => {
       if (timer) clearTimeout(timer);
       scroller.removeEventListener("wheel", onWheel);
@@ -137,6 +157,7 @@ export function useZoomGestures(
       scroller.removeEventListener("touchstart", onTouchStart);
       scroller.removeEventListener("touchmove", onTouchMove);
       scroller.removeEventListener("touchend", onTouchEnd);
+      scroller.removeEventListener("touchcancel", onTouchEnd);
     };
   }, [scrollRef, contentRef, enabled]);
 }

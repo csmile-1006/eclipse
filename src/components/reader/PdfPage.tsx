@@ -1,11 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import type { Highlight } from "@/lib/reader/types";
+import { cn } from "@/lib/utils";
 import { HIGHLIGHT_COLORS } from "./highlights";
 import { AUTO_STYLE, autoLineStyle, type AutoRects } from "./useAutoHighlights";
 import type { AutoHighlightSet } from "./settings";
+import { canvasScale } from "./browserCompat";
+import { loadPdfjs } from "./pdfjs";
+import { untilCalm } from "./scrollCalm";
 import { attachSelection } from "./textLayerSelection";
 import "./pdf-text-layer.css";
 
@@ -49,7 +53,7 @@ interface Props {
 }
 
 /** One PDF page: canvas + selectable text layer, rendered when it is near the viewport. */
-export function PdfPage({
+export const PdfPage = memo(function PdfPage({
   pdf,
   pageNumber,
   size,
@@ -93,7 +97,7 @@ export function PdfPage({
       const page = await pdf.getPage(pageNumber);
       if (cancelled) return;
       const viewport = page.getViewport({ scale });
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const dpr = canvasScale(viewport.width, viewport.height);
       const canvas = canvasRef.current;
       if (!canvas) return;
       canvas.width = Math.floor(viewport.width * dpr);
@@ -108,8 +112,23 @@ export function PdfPage({
       } catch {
         return; // cancelled
       }
+      if (!cancelled) setRendered(scale);
+    })();
+    return () => {
+      cancelled = true;
+      task?.cancel();
+    };
+  }, [pdf, pageNumber, scale, visible, rendered]);
+
+  // The selectable text, once the page is drawn. Laying it out keeps the browser busy, so not in mid-scroll.
+  useEffect(() => {
+    if (rendered !== scale) return;
+    let cancelled = false;
+    (async () => {
+      const page = await pdf.getPage(pageNumber);
+      await untilCalm();
+      const { TextLayer } = await loadPdfjs();
       if (cancelled || !textRef.current) return;
-      const { TextLayer } = await import("pdfjs-dist");
       detachSelection.current?.();
       detachSelection.current = null;
       textRef.current.replaceChildren();
@@ -129,18 +148,25 @@ export function PdfPage({
       const layer = new TextLayer({
         textContentSource: textContent,
         container: textRef.current,
-        viewport,
+        viewport: page.getViewport({ scale }),
       });
       await layer.render().catch(() => undefined);
       if (cancelled || !textRef.current) return;
       detachSelection.current = attachSelection(textRef.current);
-      setRendered(scale);
     })();
     return () => {
       cancelled = true;
-      task?.cancel();
     };
-  }, [pdf, pageNumber, scale, visible, rendered]);
+  }, [pdf, pageNumber, scale, rendered]);
+
+  // Far from the screen (only ever said on Safari): give the page's memory back. An iPad shows blank pages once
+  // all canvases together pass its limit.
+  useEffect(() => {
+    if (visible || rendered === null) return;
+    const canvas = canvasRef.current;
+    if (canvas) canvas.width = canvas.height = 0;
+    setRendered(null);
+  }, [visible, rendered]);
 
   const point = (e: React.PointerEvent) => {
     const r = wrapRef.current!.getBoundingClientRect();
@@ -218,8 +244,9 @@ export function PdfPage({
         className="page-canvas"
         aria-label={`Page ${pageNumber}`}
       />
+      {/* Blending with the page costs time on every frame: only where there is something to blend. */}
       <div
-        className="pointer-events-none absolute inset-0 mix-blend-multiply"
+        className={cn("pointer-events-none absolute inset-0", (highlights.length > 0 || !!autoRects?.length) && "mix-blend-multiply")}
         aria-hidden
       >
         {autoRects?.flatMap((a, ai) => {
@@ -243,13 +270,14 @@ export function PdfPage({
           h.rects.map((r, i) => (
             <div
               key={`${h.id}-${i}`}
+              data-underline={h.style === "underline" || undefined}
               className="absolute rounded-[2px]"
               style={{
                 left: `${r.x * 100}%`,
-                top: `${r.y * 100}%`,
+                top: `${(h.style === "underline" ? r.y + r.h * 0.95 : r.y) * 100}%`,
                 width: `${r.w * 100}%`,
-                height: `${r.h * 100}%`,
-                background: HIGHLIGHT_COLORS[h.color].fill,
+                height: h.style === "underline" ? Math.max(1.5, 1.5 * scale) : `${r.h * 100}%`,
+                background: h.style === "underline" ? (h.ink ?? HIGHLIGHT_COLORS[h.color].dot) : HIGHLIGHT_COLORS[h.color].fill,
                 outline:
                   activeHighlight === h.id
                     ? `2px solid ${HIGHLIGHT_COLORS[h.color].dot}`
@@ -377,4 +405,4 @@ export function PdfPage({
       )}
     </div>
   );
-}
+});

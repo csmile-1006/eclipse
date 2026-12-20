@@ -5,6 +5,7 @@
 //   eclipse update     get the latest version from GitHub (git pull) and rebuild
 //   eclipse dev        start in development mode (for editing the code)
 //   eclipse autostart on|off   run in the background from login (restarted if it stops)
+//   eclipse remote on|off      open Eclipse on your own devices (iPad…) through Tailscale
 //   eclipse --port 3001   use another port
 //   eclipse --no-open     don't open the browser
 //
@@ -296,7 +297,78 @@ WantedBy=default.target
   if (await running()) say("지금 터미널에서 켠 Eclipse는 그대로 써도 되고, 꺼도 백그라운드가 이어받아요 (30초 안에).");
 }
 
-if (cmd === "autostart") {
+// ---------- your other devices (eclipse remote on|off) ----------
+
+const REMOTE = path.join(os.homedir(), ".config", "eclipse", "remote.json");
+
+/**
+ * Lets your own devices open Eclipse through Tailscale. The server stays on 127.0.0.1; Tailscale passes requests
+ * on to it and says who asks, and src/lib/reader/local-only.ts lets in only the login saved here.
+ */
+function remote(mode) {
+  const fail = (m) => {
+    console.error(`✖ ${m}`);
+    process.exit(1);
+  };
+  const bin = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"].find((b) => quiet(b, ["version"]));
+  if (!bin) fail("Tailscale이 없어요. https://tailscale.com/download 에서 설치하고 로그인한 뒤 다시 실행해 주세요.");
+  const ask = (argv) => {
+    try {
+      return JSON.parse(execFileSync(bin, argv, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }) || "{}") ?? {};
+    } catch {
+      return {};
+    }
+  };
+  const saved = existsSync(REMOTE) ? JSON.parse(readFileSync(REMOTE, "utf8")) : null;
+  if (mode === "off") {
+    if (saved) {
+      quiet(bin, ["serve", `--${saved.scheme}=${saved.port}`, "off"]);
+      if (saved.short) quiet(bin, ["serve", "--http=80", "off"]);
+      unlinkSync(REMOTE);
+    }
+    say("다른 기기에서 열기를 껐어요. 이제 이 컴퓨터에서만 열려요.");
+    return;
+  }
+  if (mode !== "on") {
+    say(saved ? `내 Tailscale 기기에서 열 수 있어요 → ${saved.short ?? saved.url}` : "이 컴퓨터에서만 열려요. 아이패드 등에서 열려면: eclipse remote on");
+    return;
+  }
+  const status = ask(["status", "--json"]);
+  if (status.BackendState !== "Running") fail("Tailscale이 꺼져 있어요. Tailscale 앱에서 연결한 뒤 다시 실행해 주세요.");
+  const host = (status.Self?.DNSName ?? "").replace(/\.$/, "");
+  const login = status.User?.[status.Self?.UserID]?.LoginName;
+  if (!host || !login) fail("Tailscale에서 이 컴퓨터의 이름을 찾지 못했어요. Tailscale 관리 화면에서 MagicDNS가 켜져 있는지 확인해 주세요.");
+  const target = `http://127.0.0.1:${PORT}`;
+  // Leave what other programs already serve on this computer's Tailscale name alone.
+  const served = ask(["serve", "status", "--json"]).Web ?? {};
+  const free = (port) => {
+    const handlers = served[`${host}:${port}`]?.Handlers;
+    return !handlers || (Object.keys(handlers).length === 1 && handlers["/"]?.Proxy === target);
+  };
+  // https:// where the Tailscale network has certificates switched on, else http:// (Tailscale encrypts it either way).
+  const scheme = status.CertDomains?.length ? "https" : "http";
+  const port = (scheme === "https" ? [443, 8443, 8444] : [80, 8080, 8081]).find(free);
+  if (!port) fail("Tailscale의 포트를 다른 프로그램들이 이미 쓰고 있어요. `tailscale serve status` 로 확인해 주세요.");
+  if (saved && (saved.port !== port || saved.scheme !== scheme)) quiet(bin, ["serve", `--${saved.scheme}=${saved.port}`, "off"]);
+  const url = `${scheme}://${host}${port === 443 || port === 80 ? "" : `:${port}`}`;
+  try {
+    execFileSync(bin, ["serve", "--bg", `--${scheme}=${port}`, target], { stdio: ["ignore", "ignore", "inherit"], timeout: 30_000 });
+  } catch {
+    fail("Tailscale이 주소를 열지 못했어요. 위 메시지를 확인해 주세요.");
+  }
+  // The computer's short name, without https:// and a port, leads to the address above (src/proxy.ts).
+  const name = host.split(".")[0];
+  const short = scheme === "https" && free(80) && quiet(bin, ["serve", "--bg", "--http=80", target]) ? `http://${name}` : undefined;
+  mkdirSync(path.dirname(REMOTE), { recursive: true, mode: 0o700 });
+  writeFileSync(REMOTE, JSON.stringify({ hosts: [host, name], login, scheme, port, url, short }, null, 2), { mode: 0o600 });
+  say(`내 Tailscale 기기에서 열 수 있어요 → \x1b[1m${short ?? url}\x1b[0m`);
+  if (short) say(`Safari 주소창에 ${name}/ 만 입력해도 돼요. 전체 주소: ${url}`);
+  say("아이패드: Tailscale 앱에 같은 계정으로 로그인하고 Safari에서 이 주소를 연 뒤, 공유 → 홈 화면에 추가.");
+}
+
+if (cmd === "remote") {
+  remote(words[1]);
+} else if (cmd === "autostart") {
   await autostart(words[1]);
 } else if (cmd === "update") {
   say("최신 버전을 받는 중…");
@@ -315,6 +387,7 @@ if (cmd === "autostart") {
   eclipse update       최신 버전 받기 (git pull) 후 다시 준비
   eclipse dev          개발 모드로 실행 (코드 수정용)
   eclipse autostart on   로그인하면 백그라운드에서 늘 켜 두기 (off: 끄기)
+  eclipse remote on    내 아이패드 등에서 열기 (Tailscale 필요, off: 끄기)
   eclipse --port 3001  다른 포트 사용 (크롬 확장 설정의 "Eclipse 주소"도 바꿔 주세요)
   eclipse --no-open    브라우저 자동 열기 끄기`);
 }

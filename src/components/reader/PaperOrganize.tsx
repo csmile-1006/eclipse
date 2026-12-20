@@ -24,10 +24,10 @@ export function PaperOrganize({ paper, onOpen }: { paper: PaperMeta; onOpen: () 
           type="button"
           title={`폴더: ${paper.folder!.split("/").join(" / ")}`}
           onClick={onOpen}
-          className="flex max-w-40 items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100"
+          className="flex max-w-40 items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 max-lg:hidden"
         >
           <Folder className="size-3.5 shrink-0" />
-          <span className="truncate max-lg:hidden">{leaf}</span>
+          <span className="truncate max-xl:hidden">{leaf}</span>
         </button>
       )}
     </div>

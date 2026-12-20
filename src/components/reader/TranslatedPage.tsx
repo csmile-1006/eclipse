@@ -3,6 +3,7 @@
 import { Languages, Loader2, RotateCw } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import { canvasScale } from "./browserCompat";
 import type { Highlight } from "@/lib/reader/types";
 import { findInNorm, parseAligned, type AlignedSeg } from "./alignment";
 import { InlineMarkdown } from "./Markdown";
@@ -524,6 +525,16 @@ export function TranslatedPage({
     };
   }, [pdf, pageNumber, visible]);
 
+  // Far from the screen (Safari): give the memory back, as PdfPage does.
+  useEffect(() => {
+    if (visible || rendered === null) return;
+    const canvas = canvasRef.current;
+    if (canvas) canvas.width = canvas.height = 0;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the canvas was just emptied
+    setPristine(null);
+    setRendered(null);
+  }, [visible, rendered]);
+
   // Render the page once per scale into an offscreen canvas.
   useEffect(() => {
     if (!visible || rendered === scale) return;
@@ -533,7 +544,7 @@ export function TranslatedPage({
       const page = await pdf.getPage(pageNumber);
       if (cancelled) return;
       const vp = page.getViewport({ scale });
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const dpr = canvasScale(vp.width, vp.height);
       const off = document.createElement("canvas");
       off.width = Math.floor(vp.width * dpr);
       off.height = Math.floor(vp.height * dpr);

@@ -158,6 +158,36 @@ export async function arxiv(q: { arxivId?: string; title?: string }, urgent = fa
   };
 }
 
+/** arXiv registers every paper's DOI with DataCite, which still answers when the two services above are busy. */
+async function datacite(arxivId: string): Promise<PaperLookup | null> {
+  const r = await getJson<{
+    data?: {
+      attributes?: {
+        titles?: { title?: string }[];
+        creators?: { name?: string; givenName?: string; familyName?: string }[];
+        publicationYear?: number;
+        descriptions?: { description?: string; descriptionType?: string }[];
+      };
+    };
+  }>(`https://api.datacite.org/dois/10.48550/arxiv.${encodeURIComponent(arxivId)}`);
+  const a = r?.data?.attributes;
+  const title = a?.titles?.[0]?.title?.replace(/\s+/g, " ").trim();
+  if (!title) return null;
+  return {
+    ...EMPTY,
+    found: true,
+    title,
+    authors: (a?.creators ?? []).map((c) => (c.givenName && c.familyName ? `${c.givenName} ${c.familyName}` : (c.name ?? ""))).filter(Boolean),
+    year: a?.publicationYear ?? null,
+    venue: "arXiv",
+    abstract: a?.descriptions?.find((d) => d.descriptionType === "Abstract")?.description ?? null,
+    url: `https://arxiv.org/abs/${arxivId}`,
+    pdfUrl: `https://arxiv.org/pdf/${arxivId}`,
+    arxivId,
+    source: "arxiv",
+  };
+}
+
 /**
  * Looks up a cited paper by arXiv ID, DOI or title. Results (including misses) are cached
  * on disk so reopening a paper does not hit the APIs again.
@@ -182,7 +212,14 @@ export async function lookupPaper(q: { arxivId?: string; doi?: string; title?: s
       errors.push((e as Error).message);
     }
   }
-  if (!result && errors.length === 2) throw new Error(`논문 정보를 가져오지 못했어요 (${errors.join(", ")})`);
+  if (!result && q.arxivId) {
+    try {
+      result = await datacite(q.arxivId);
+    } catch (e) {
+      errors.push((e as Error).message);
+    }
+  }
+  if (!result && errors.length >= 2) throw new Error(`논문 정보를 가져오지 못했어요 (${errors.join(", ")})`);
   const value = result ?? EMPTY;
   const fresh = await readCache<Record<string, PaperLookup & { at: number }>>("lookup-cache", {});
   fresh[key] = { ...value, at: Date.now() };

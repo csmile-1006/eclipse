@@ -32,13 +32,15 @@ import { timeAgo } from "./ReaderNav";
 import { cn } from "@/lib/utils";
 import type { PaperMeta } from "@/lib/reader/types";
 import { api } from "./client-api";
+import "./browserCompat";
 import { EclipseLogo } from "./EclipseLogo";
 import { BibtexDialog } from "./BibtexDialog";
 import { ExportBibMenu } from "./ExportBibMenu";
 import { PaperInfoDialog } from "./PaperInfoDialog";
 import { ProviderControls } from "./ProviderControls";
 import { SettingsProvider, themeProps, useSettings } from "./settings";
-import { useZotero } from "./useZotero";
+import { sendUnsaved } from "./useSharedList";
+import { useXBookmarks, useZotero } from "./useSync";
 import "./reader.css";
 
 const PAPER_MIME = "application/x-eclipse-paper";
@@ -101,6 +103,7 @@ function Library() {
       .catch(() => undefined);
   }, []);
   useEffect(refresh, [refresh]);
+  useEffect(() => void sendUnsaved(), []);
 
   const { status: zotero } = useZotero({
     auto: true,
@@ -110,6 +113,18 @@ function Library() {
       if (s.error) setError(`Zotero: ${s.error}`);
       else if (s.failed.length) setError(`Zotero에서 가져오지 못한 논문이 있어요: ${s.failed.slice(0, 3).join(", ")}${s.failed.length > 3 ? ` 외 ${s.failed.length - 3}편` : ""}`);
       if (s.added) setNotice(`Zotero에서 새 논문 ${s.added}편을 가져왔어요.${s.addedRecords ? ` 그중 ${s.addedRecords}편은 PDF 없이 서지정보만 있어요.` : ""}`);
+    },
+  });
+
+  const { status: x } = useXBookmarks({
+    auto: true,
+    onProgress: refresh,
+    onFinish: (s) => {
+      if (s.added || s.filled) refresh();
+      if (s.error) setError(`X 북마크: ${s.error}`);
+      else if (s.failed.length) setError(`X 북마크에서 가져오지 못한 논문이 있어요: ${s.failed.slice(0, 3).join(", ")}${s.failed.length > 3 ? ` 외 ${s.failed.length - 3}편` : ""}`);
+      const news = [s.added && `새 논문 ${s.added}편을 가져왔어요`, s.filled && `있던 논문 ${s.filled}편에 PDF를 채웠어요`].filter(Boolean);
+      if (news.length) setNotice(`X 북마크에서 ${news.join(", ")}.`);
     },
   });
 
@@ -403,6 +418,12 @@ function Library() {
                 <Loader2 className="size-4 animate-spin" /> Zotero에서 논문 가져오는 중 {zotero.done}/{zotero.total}
               </p>
             )}
+            {x?.connected && x.running && (x.phase === "bookmarks" ? x.read > 0 : x.total > 0) && (
+              <p data-x className="mt-3 flex items-center gap-2 text-sm text-gray-600">
+                <Loader2 className="size-4 animate-spin" />{" "}
+                {x.phase === "bookmarks" ? `X 북마크 읽는 중 ${x.read}개` : `X 북마크의 논문 가져오는 중 ${x.done}/${x.total}`}
+              </p>
+            )}
             {notice && (
               <p data-notice className="mt-3 flex items-center gap-2 text-sm text-amber-700">
                 {notice}
@@ -606,7 +627,7 @@ function LibrarySidebar({
             onClick={() => onView({ kind: "folder", path: f })}
             className={item(
               active,
-              cn("group-hover:pr-18", dropTarget === f && "ring-2 ring-violet-400"),
+              cn("group-hover:pr-18", active && "pointer-coarse:pr-18", dropTarget === f && "ring-2 ring-violet-400"),
             )}
             data-folder={f}
             title={leaf(f)}
@@ -642,7 +663,7 @@ function LibrarySidebar({
               {count(f)}
             </span>
           </button>
-          <div className="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center group-hover:flex">
+          <div className={cn("absolute top-1/2 right-1 hidden -translate-y-1/2 items-center group-hover:flex", active && "pointer-coarse:flex")}>
             <button
               type="button"
               title="하위 폴더 만들기"
@@ -1109,7 +1130,7 @@ function PaperCard({
           "absolute top-3 right-3 z-10 rounded-md p-1",
           paper.favorite
             ? "text-amber-400"
-            : "hidden text-gray-400 group-hover:block hover:text-amber-400",
+            : "hidden text-gray-400 group-hover:block hover:text-amber-400 pointer-coarse:block",
         )}
       >
         <Star className={cn("size-4", paper.favorite && "fill-current")} />
@@ -1123,7 +1144,7 @@ function PaperCard({
           onClick={() => setMenu((v) => !v)}
           className={cn(
             "rounded-md p-1 text-gray-500 hover:bg-gray-100",
-            !menu && "opacity-0 group-hover:opacity-100",
+            !menu && "opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100",
           )}
         >
           <MoreHorizontal className="size-4" />

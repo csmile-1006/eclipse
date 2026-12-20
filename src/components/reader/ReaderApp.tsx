@@ -25,6 +25,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import "pdfjs-dist/web/pdf_viewer.css";
+import "./browserCompat";
 import { cn } from "@/lib/utils";
 import type {
   ExplanationEntry,
@@ -48,7 +49,7 @@ import {
 } from "./highlights";
 import { EclipseMark } from "./EclipseLogo";
 import { api, streamAi } from "./client-api";
-import { PdfPage, type PageSize, type Rect } from "./PdfPage";
+import type { PageSize, Rect } from "./PdfPage";
 import { ProviderControls } from "./ProviderControls";
 import {
   engineFor,
@@ -57,11 +58,7 @@ import {
   translationEngineFor,
   useSettings,
 } from "./settings";
-import {
-  PageSideTab,
-  TranslationPane,
-  usePageTranslations,
-} from "./PageTranslation";
+import { usePageTranslations } from "./PageTranslation";
 import {
   linkAt,
   loadLinks,
@@ -72,13 +69,11 @@ import {
   type LinkTarget,
 } from "./internalLinks";
 import { LinkPreview } from "./LinkPreview";
-import { TranslatedPage } from "./TranslatedPage";
 import { PaperOrganize } from "./PaperOrganize";
 import { EditableTitle } from "./EditableTitle";
 import { SaveToLibraryDialog } from "./SaveToLibraryDialog";
 import { AutoHighlightMenu } from "./AutoHighlightMenu";
 import { ShareMenu } from "./ShareMenu";
-import { segMarks } from "./segMarks";
 import { titleFromFirstPage } from "./titleFromPage";
 import {
   arxivIdOf,
@@ -88,12 +83,22 @@ import {
 } from "@/lib/reader/paperTitle";
 import type { TranslateLayout } from "./settings";
 import {
-  DrawingLayer,
   DrawPalette,
-  PEN_COLORS,
   type DrawTool,
+  InkCanvas,
   type Stroke,
 } from "./Drawing";
+import { DrawActions } from "./drawActions";
+import {
+  type PageActions,
+  type PageLook,
+  PageRow,
+} from "./PageRow";
+import { useLatest } from "./useLatest";
+import { noteScroll } from "./scrollCalm";
+import { isWebKit } from "./browserCompat";
+import { loadPdfjs } from "./pdfjs";
+import { useAll, useSharedList, useUnsaved } from "./useSharedList";
 import {
   useAutoHighlights,
   type AutoPick,
@@ -163,7 +168,10 @@ function Reader({ id }: { id: string }) {
   const [visible, setVisible] = useState<Set<number>>(new Set([1, 2]));
   const [textReady, setTextReady] = useState(false);
   const [extracting, setExtracting] = useState<string | null>(null);
-  const [panelOpen, setPanelOpen] = useState(true);
+  // On a tablet held upright the page needs the whole width.
+  const [panelOpen, setPanelOpen] = useState(
+    () => typeof window === "undefined" || window.innerWidth >= 1000,
+  );
   const [tab, setTab] = useState<PanelTab>("summary");
   const [capture, setCapture] = useState(false);
   const [popup, setPopup] = useState<SelectionPopup | null>(null);
@@ -174,7 +182,10 @@ function Reader({ id }: { id: string }) {
   const [showHelp, setShowHelp] = useState(false);
   // Open by default on wide screens; the reader's choice is remembered.
   const [narrow] = useState(
-    () => typeof window !== "undefined" && window.innerWidth < 1100,
+    () =>
+      typeof window !== "undefined" &&
+      window.innerWidth <
+        (window.matchMedia("(any-pointer: coarse)").matches ? 1400 : 1100),
   );
   const [leftNarrow, setLeftNarrow] = useState(false); // small screens: closed unless opened now
   const leftOpen = narrow ? leftNarrow : settings.leftPanel;
@@ -200,12 +211,14 @@ function Reader({ id }: { id: string }) {
     rects: Highlight["rects"];
     pinned: boolean;
   } | null>(null);
-  const [highlights, setHighlights] = useState<Highlight[]>([]);
+  const marksList = useSharedList<Highlight>(id, "highlights");
+  const highlights = useAll(marksList);
+  const saveHighlights = marksList.change;
+  const highlightsUnsaved = useUnsaved(marksList);
   const [hlPopover, setHlPopover] = useState<HighlightPopover | null>(null);
   const [references, setReferences] = useState<ReferenceList | null>(null);
   const [refSummaries, setRefSummaries] = useState<Record<string, string>>({});
   const [citePopover, setCitePopover] = useState<CitePopover | null>(null);
-  const highlightsRef = useRef<Highlight[]>([]);
   // Long-running work lives here (not in tabs) so it continues while switching tabs.
   const summaryState = useSummary(id, settings, textReady);
   const chatState = useChat(id, settings);
@@ -236,7 +249,6 @@ function Reader({ id }: { id: string }) {
     settings.translateLayout === "dual" || settings.translateLayout === "only"
       ? settings.translateLayout
       : "side";
-  const sideBySide = translateMode && layout === "side";
   const dualMode = translateMode && layout === "dual";
   const onlyMode = translateMode && layout === "only";
   const overlayMode = dualMode || onlyMode;
@@ -269,20 +281,11 @@ function Reader({ id }: { id: string }) {
           .then((h) => !cancelled && setHistory(h))
           .catch(() => undefined);
         api
-          .getDoc<Highlight[]>(id, "highlights")
-          .then((h) => {
-            if (cancelled || !h) return;
-            highlightsRef.current = h;
-            setHighlights(h);
-          })
-          .catch(() => undefined);
-        api
           .getDoc<Record<string, string>>(id, "refsummaries")
           .then((m) => !cancelled && m && setRefSummaries(m))
           .catch(() => undefined);
 
-        const pdfjs = await import("pdfjs-dist");
-        pdfjs.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
+        const pdfjs = await loadPdfjs();
         const loading = pdfjs.getDocument({
           url: api.pdfUrl(id),
           // Decoders and data pdf.js loads on demand (scanned/JBIG2 images, fonts the PDF doesn't
@@ -409,73 +412,26 @@ function Reader({ id }: { id: string }) {
   }, [history]);
   // ---------- freehand drawing ----------
   const [drawTool, setDrawTool] = useState<DrawTool | null>(null);
-  const [strokes, setStrokes] = useState<Stroke[]>([]);
-  const strokesRef = useRef<Stroke[]>([]);
-  const undoStack = useRef<{ add: Stroke[]; remove: Stroke[] }[]>([]);
-  const redoStack = useRef<{ add: Stroke[]; remove: Stroke[] }[]>([]);
-  const [, setHistoryTick] = useState(0);
-  const strokeSave = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    api
-      .getDoc<Stroke[]>(id, "drawings")
-      .then((d) => {
-        strokesRef.current = d ?? [];
-        setStrokes(d ?? []);
-      })
-      .catch(() => undefined);
-  }, [id]);
-  const applyStrokes = (
-    change: { add: Stroke[]; remove: Stroke[] },
-    record: "undo" | "redo" | "new",
-  ) => {
-    const removeIds = new Set(change.remove.map((s) => s.id));
-    const next = [
-      ...strokesRef.current.filter((s) => !removeIds.has(s.id)),
-      ...change.add,
-    ];
-    strokesRef.current = next;
-    setStrokes(next);
-    const inverse = { add: change.remove, remove: change.add };
-    if (record === "new") {
-      undoStack.current.push(inverse);
-      redoStack.current = [];
-    } else if (record === "undo") redoStack.current.push(inverse);
-    else undoStack.current.push(inverse);
-    setHistoryTick((t) => t + 1);
-    if (strokeSave.current) clearTimeout(strokeSave.current);
-    strokeSave.current = setTimeout(
-      () =>
-        void api
-          .putDoc(id, "drawings", strokesRef.current)
-          .catch(() => undefined),
-      500,
-    );
+  const toggleDrawing = () =>
+    setDrawTool((t) => (t ? null : settings.drawTool));
+  const pickTool = (t: DrawTool) => {
+    setDrawTool(t);
+    if (t.tool !== "eraser") update({ drawTool: t });
   };
-  const undoStroke = () => {
-    const c = undoStack.current.pop();
-    if (c) applyStrokes(c, "undo");
-  };
-  const redoStroke = () => {
-    const c = redoStack.current.pop();
-    if (c) applyStrokes(c, "redo");
-  };
-  const strokesByPage = useMemo(() => {
-    const m = new Map<number, Stroke[]>();
-    for (const s of strokes) m.set(s.page, [...(m.get(s.page) ?? []), s]);
-    return m;
-  }, [strokes]);
+  // Pen strokes don't pass through this component: each page shows its own (see SharedList).
+  const strokesList = useSharedList<Stroke>(id, "drawings");
+  const strokesUnsaved = useUnsaved(strokesList);
+  const drawing = useMemo(
+    () => new DrawActions(strokesList, marksList),
+    [strokesList, marksList],
+  );
 
-  const saveHighlights = (next: Highlight[]) => {
-    highlightsRef.current = next;
-    setHighlights(next);
-    void api.putDoc(id, "highlights", next).catch(() => undefined);
-  };
   const updateHighlight = (hid: string, patch: Partial<Highlight>) =>
     saveHighlights(
-      highlightsRef.current.map((h) => (h.id === hid ? { ...h, ...patch } : h)),
+      marksList.get().map((h) => (h.id === hid ? { ...h, ...patch } : h)),
     );
   const deleteHighlight = (hid: string) => {
-    saveHighlights(highlightsRef.current.filter((h) => h.id !== hid));
+    saveHighlights(marksList.get().filter((h) => h.id !== hid));
     setHlPopover(null);
   };
   const saveRefSummary = (key: string, text: string) =>
@@ -515,18 +471,39 @@ function Reader({ id }: { id: string }) {
       },
       { root, rootMargin: "800px 0px" },
     );
-    pageEls.current.forEach((el) => near.observe(el));
-    return () => near.disconnect();
+    // Safari limits the memory of all canvases together: forget pages that are several screens away.
+    const far = isWebKit
+      ? new IntersectionObserver(
+          (entries) => {
+            const left = entries
+              .filter((e) => !e.isIntersecting)
+              .map((e) => Number((e.target as HTMLElement).dataset.page));
+            if (left.length)
+              setVisible((prev) => new Set([...prev].filter((n) => !left.includes(n))));
+          },
+          { root, rootMargin: "3000px 0px" },
+        )
+      : null;
+    pageEls.current.forEach((el) => {
+      near.observe(el);
+      far?.observe(el);
+    });
+    return () => {
+      near.disconnect();
+      far?.disconnect();
+    };
   }, [sizes, scale]);
 
+  /** Where the pages start; asking the browser on every scroll event would make it lay out everything each time. */
+  const layoutRef = useRef<{ tops: number[]; height: number }>({ tops: [], height: 0 });
   const onScroll = useCallback(() => {
+    noteScroll();
     const root = scrollRef.current;
     if (!root) return;
-    const mid = root.scrollTop + root.clientHeight * 0.35;
+    const { tops, height } = layoutRef.current;
+    const mid = root.scrollTop + height * 0.35;
     let current = 1;
-    pageEls.current.forEach((el, n) => {
-      if (el.offsetTop <= mid) current = Math.max(current, n);
-    });
+    while (current < tops.length && tops[current] <= mid) current++;
     setPage((p) => (p === current ? p : current));
   }, []);
 
@@ -665,15 +642,6 @@ function Reader({ id }: { id: string }) {
   };
   // ---- linking translated sentences ↔ source sentences ----
   const segsOf = (p: number) => parseAligned(tr.live[p] ?? tr.saved[p]);
-  /** Highlights (yours and AI) shown on the translated sentences of page p. */
-  const marksOf = (p: number) =>
-    segMarks(
-      segsOf(p),
-      highlightsByPage.get(p) ?? NO_HIGHLIGHTS,
-      auto.picks[p],
-      settings.autoHighlightSet,
-      settings.autoHighlightShow,
-    );
   const linkFromTranslation = (p: number, idx: number | null, pin: boolean) => {
     if (idx === null) {
       setSync((cur) => (cur?.pinned ? cur : null));
@@ -1046,6 +1014,27 @@ function Reader({ id }: { id: string }) {
       (scrollRef.current.clientHeight - PAGE_GAP * 2) / sizes[0].height;
     return Math.round(Math.max(0.4, Math.min(4, fit)) * 100) / 100;
   };
+  // While the pages fit the width nothing may move sideways, whatever sticks out beside them (the translate tab).
+  const [fits, setFits] = useState(true);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const row = contentRef.current?.firstElementChild as HTMLElement | null;
+    if (!scroller || !row) return;
+    const measure = () => {
+      layoutRef.current = {
+        tops: sizes.map((_, i) => pageEls.current.get(i + 1)?.offsetTop ?? 0),
+        height: scroller.clientHeight,
+      };
+      const ok = row.offsetWidth <= scroller.clientWidth;
+      if (ok) scroller.scrollLeft = 0;
+      setFits(ok);
+    };
+    const watch = new ResizeObserver(measure);
+    watch.observe(scroller);
+    watch.observe(row);
+    if (contentRef.current) watch.observe(contentRef.current);
+    return () => watch.disconnect();
+  }, [sizes]);
   useZoomGestures(
     scrollRef,
     contentRef,
@@ -1062,6 +1051,71 @@ function Reader({ id }: { id: string }) {
     const idx = dir > 0 ? (ZOOMS[i] > scale + 0.001 ? i : i + 1) : i - 1;
     zoomTo(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, idx))] ?? scale);
   };
+
+  /** Eclipse's actions for the selected text: above it, or below it after a touch (the system's own menu is above). */
+  const openSelection = (sel: Selection, text: string, below: boolean) => {
+    const c = contentRef.current;
+    if (!c) return;
+    const cr = c.getBoundingClientRect();
+    const range = sel.getRangeAt(0);
+    const node = range.commonAncestorContainer;
+    const pageEl = (
+      node instanceof Element ? node : node.parentElement
+    )?.closest<HTMLElement>(".reader-page");
+    if (!pageEl) return setPopup(null);
+    const r = range.getBoundingClientRect();
+    if (translateMode)
+      linkFromSource(pageEl, range.startContainer, range.startOffset);
+    setCitePopover(null);
+    setHlPopover(null);
+    setPopup({
+      text: text.slice(0, 4000),
+      page: Number(pageEl.dataset.page),
+      top: below ? r.bottom - cr.top + 22 : r.top - cr.top - 44,
+      left: Math.max(
+        8,
+        Math.min(cr.width - 430, r.left - cr.left + r.width / 2 - 215),
+      ),
+      ranges: rectsFromRange(range, pageEls.current),
+    });
+  };
+  // Selecting by touch ends without a "mouse up": wait until the selection stops changing.
+  const onTouchSelection = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    onTouchSelection.current = () => {
+      if (capture || drawTool) return;
+      const sel = window.getSelection();
+      const text = sel?.toString().replace(/\s+/g, " ").trim() ?? "";
+      if (sel && sel.rangeCount > 0 && text.length >= 2 && contentRef.current?.contains(sel.anchorNode))
+        openSelection(sel, text, true);
+    };
+  });
+  useEffect(() => {
+    let touch = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onDown = (e: PointerEvent) => {
+      touch = e.pointerType !== "mouse";
+    };
+    const onChange = () => {
+      if (timer) clearTimeout(timer);
+      if (touch) timer = setTimeout(() => onTouchSelection.current(), 350);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("selectionchange", onChange);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("selectionchange", onChange);
+    };
+  }, []);
+  // Turning a tablet: fit the page to the new width.
+  useEffect(() => {
+    if (!window.matchMedia("(any-pointer: coarse)").matches) return;
+    const upright = window.matchMedia("(orientation: portrait)");
+    const refit = () => setTimeout(() => setFitDone(false), 150);
+    upright.addEventListener("change", refit);
+    return () => upright.removeEventListener("change", refit);
+  }, []);
 
   // Click: highlight or citation under the pointer. Drag: selection popup.
   const onMouseUp = (e: React.MouseEvent) => {
@@ -1087,7 +1141,7 @@ function Reader({ id }: { id: string }) {
         const pb = pageEl.getBoundingClientRect();
         const pageNo = Number(pageEl.dataset.page);
         const hit = highlightAt(
-          highlightsRef.current,
+          marksList.get(),
           pageNo,
           (clientX - pb.left) / pb.width,
           (clientY - pb.top) / pb.height,
@@ -1157,27 +1211,7 @@ function Reader({ id }: { id: string }) {
         }
         return;
       }
-      const range = sel.getRangeAt(0);
-      const node = range.commonAncestorContainer;
-      const pageEl = (
-        node instanceof Element ? node : node.parentElement
-      )?.closest<HTMLElement>(".reader-page");
-      if (!pageEl) return setPopup(null);
-      const r = range.getBoundingClientRect();
-      if (translateMode)
-        linkFromSource(pageEl, range.startContainer, range.startOffset);
-      setCitePopover(null);
-      setHlPopover(null);
-      setPopup({
-        text: text.slice(0, 4000),
-        page: Number(pageEl.dataset.page),
-        top: r.top - cr.top - 44,
-        left: Math.max(
-          8,
-          Math.min(cr.width - 430, r.left - cr.left + r.width / 2 - 215),
-        ),
-        ranges: rectsFromRange(range, pageEls.current),
-      });
+      openSelection(sel, text, false);
     }, 0);
   };
 
@@ -1197,7 +1231,7 @@ function Reader({ id }: { id: string }) {
         createdAt: new Date().toISOString(),
       }));
     if (!created.length) return;
-    saveHighlights([...highlightsRef.current, ...created]);
+    saveHighlights([...marksList.get(), ...created]);
     window.getSelection()?.removeAllRanges();
     if (withNote)
       setHlPopover({
@@ -1301,11 +1335,45 @@ function Reader({ id }: { id: string }) {
   const deleteHistory = (hid: string) =>
     saveHistory(historyRef.current.filter((x) => x.id !== hid));
 
-  const highlightsByPage = useMemo(() => {
-    const m = new Map<number, Highlight[]>();
-    for (const h of highlights) m.set(h.page, [...(m.get(h.page) ?? []), h]);
-    return m;
-  }, [highlights]);
+  const pageLook = useMemo<PageLook>(
+    () => ({
+      autoSet: settings.autoHighlightSet,
+      autoLabels: settings.autoLabels,
+      autoShow: settings.autoHighlightShow,
+      autoKinds: settings.autoKinds,
+      autoTranslate: settings.autoTranslate,
+      paneFont: settings.separateTranslationSize
+        ? settings.translationFontSize
+        : settings.fontSize,
+      paneScale: trBaseScale,
+    }),
+    [
+      settings.autoHighlightSet,
+      settings.autoLabels,
+      settings.autoHighlightShow,
+      settings.autoKinds,
+      settings.autoTranslate,
+      settings.separateTranslationSize,
+      settings.translationFontSize,
+      settings.fontSize,
+      trBaseScale,
+    ],
+  );
+  const pageActions = useLatest<PageActions>({
+    capture: onCapture,
+    translateMode: (on, n) => toggleTranslateMode(on, n),
+    translate: (n) => void tr.translate(n, true),
+    translateAll: (n) => void tr.translateAll(sizes.length, n),
+    stopAll: tr.stopAll,
+    sentence: linkFromTranslation,
+    paneFont: (n) =>
+      update(
+        settings.separateTranslationSize
+          ? { translationFontSize: n }
+          : { fontSize: n },
+      ),
+    autoTranslate: (on) => update({ autoTranslate: on }),
+  });
 
   const jumpToHighlight = (h: Highlight) => {
     const el = pageEls.current.get(h.page);
@@ -1328,7 +1396,8 @@ function Reader({ id }: { id: string }) {
   return (
     <div
       {...themeProps(settings)}
-      className="reader-root flex h-dvh flex-col bg-[#eef0f3]"
+      // Pinching zooms the paper (useZoomGestures), never the whole window.
+      className="reader-root flex h-dvh flex-col bg-[#eef0f3] [touch-action:pan-x_pan-y]"
     >
       {/* Toolbar */}
       {/* Never wraps: on a narrower window the buttons drop their labels (names stay as tooltips) so the
@@ -1368,7 +1437,7 @@ function Reader({ id }: { id: string }) {
             type="button"
             aria-label="축소"
             onClick={() => zoomStep(-1)}
-            className="rounded p-1 hover:bg-gray-100"
+            className="rounded p-1 hover:bg-gray-100 max-lg:hidden"
           >
             <Minus className="size-3.5" />
           </button>
@@ -1382,7 +1451,7 @@ function Reader({ id }: { id: string }) {
             type="button"
             aria-label="확대"
             onClick={() => zoomStep(1)}
-            className="rounded p-1 hover:bg-gray-100"
+            className="rounded p-1 hover:bg-gray-100 max-lg:hidden"
           >
             <Plus className="size-3.5" />
           </button>
@@ -1442,7 +1511,7 @@ function Reader({ id }: { id: string }) {
           title="단축키 (?)"
           aria-label="단축키"
           onClick={() => setShowHelp(true)}
-          className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 max-lg:hidden"
+          className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 max-xl:hidden"
         >
           <Keyboard className="size-4" />
         </button>
@@ -1483,9 +1552,7 @@ function Reader({ id }: { id: string }) {
         <button
           type="button"
           onClick={() => {
-            setDrawTool((t) =>
-              t ? null : { tool: "pen", color: PEN_COLORS[1], width: 2.4 },
-            );
+            toggleDrawing();
             setCapture(false);
             setPopup(null);
             window.getSelection()?.removeAllRanges();
@@ -1522,7 +1589,7 @@ function Reader({ id }: { id: string }) {
           onSet={(v) => update({ autoHighlightSet: v })}
         />
         <div className="h-5 w-px bg-gray-200 max-lg:hidden" />
-        <ProviderControls />
+        <ProviderControls tight />
         {paper && (
           <ShareMenu
             paper={paper}
@@ -1552,7 +1619,8 @@ function Reader({ id }: { id: string }) {
         )}
       >
         {/* Pages */}
-        <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="relative flex min-h-0 min-w-0 flex-1">
+          {drawTool && <InkCanvas />}
           {leftOpen && (
             <ReaderNav
               paperId={id}
@@ -1587,7 +1655,8 @@ function Reader({ id }: { id: string }) {
             onScroll={onScroll}
             onMouseMove={onPointerMove}
             className={cn(
-              "relative min-w-0 flex-1 overflow-auto touch-pan-x touch-pan-y",
+              "relative min-w-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain",
+              fits ? "overflow-x-hidden" : "overflow-x-auto",
               capture && "reader-capture",
             )}
           >
@@ -1662,6 +1731,8 @@ function Reader({ id }: { id: string }) {
                   paddingBottom: PAGE_GAP,
                 }}
                 onMouseUp={onMouseUp}
+                // iPad: only elements with a click handler get mouse events from a tap.
+                onClick={() => undefined}
                 onContextMenu={(e) => {
                   // Right-click on selected text: show Eclipse's actions instead of the browser menu.
                   const sel = window.getSelection();
@@ -1696,154 +1767,37 @@ function Reader({ id }: { id: string }) {
                 }}
               >
                 {sizes.map((s, i) => (
-                  <div key={i + 1} className="flex items-start gap-4">
-                    <PdfPage
-                      key={i + 1}
-                      pdf={pdf}
-                      pageNumber={i + 1}
-                      size={s}
-                      scale={scale}
-                      visible={visible.has(i + 1)}
-                      captureMode={capture}
-                      highlights={highlightsByPage.get(i + 1) ?? NO_HIGHLIGHTS}
-                      activeHighlight={hlPopover?.id ?? null}
-                      syncRects={
-                        translateMode && sync?.page === i + 1
-                          ? sync.rects
-                          : undefined
-                      }
-                      flashRects={
-                        flash?.page === i + 1 ? flash.rects : undefined
-                      }
-                      searchRects={searchRects.get(i + 1)}
-                      autoSet={settings.autoHighlightSet}
-                      autoLabels={settings.autoLabels}
-                      autoRects={
-                        settings.autoHighlightShow
-                          ? autoRects
-                              .get(i + 1)
-                              ?.filter((x) => settings.autoKinds.includes(x.k))
-                          : undefined
-                      }
-                      overlay={
-                        <>
-                          {onlyMode && (
-                            <TranslatedPage
-                              pdf={pdf}
-                              pageNumber={i + 1}
-                              width={Math.floor(s.width * scale)}
-                              height={Math.floor(s.height * scale)}
-                              scale={scale}
-                              visible={visible.has(i + 1)}
-                              translation={tr.live[i + 1] ?? tr.saved[i + 1]}
-                              busy={tr.busy.has(i + 1)}
-                              error={tr.errors[i + 1]}
-                              onTranslate={() => void tr.translate(i + 1, true)}
-                              className="absolute inset-0 z-[3] overflow-hidden bg-white"
-                              marks={marksOf(i + 1)}
-                            />
-                          )}
-                          <DrawingLayer
-                            page={i + 1}
-                            width={s.width}
-                            height={s.height}
-                            strokes={strokesByPage.get(i + 1) ?? NO_STROKES}
-                            tool={drawTool}
-                            onAdd={(st) =>
-                              applyStrokes({ add: [st], remove: [] }, "new")
-                            }
-                            onErase={(ids) =>
-                              applyStrokes(
-                                {
-                                  add: [],
-                                  remove: strokesRef.current.filter((x) =>
-                                    ids.includes(x.id),
-                                  ),
-                                },
-                                "new",
-                              )
-                            }
-                          />
-                        </>
-                      }
-                      onCapture={onCapture}
-                      registerEl={registerEl}
-                      aside={
-                        !translateMode && textReady ? (
-                          <PageSideTab
-                            batch={tr.batch}
-                            onTranslatePage={() =>
-                              toggleTranslateMode(true, i + 1)
-                            }
-                            onTranslateAll={() => {
-                              toggleTranslateMode(true);
-                              void tr.translateAll(sizes.length, i + 1);
-                            }}
-                          />
-                        ) : null
-                      }
-                    />
-                    {dualMode && (
-                      <TranslatedPage
-                        pdf={pdf}
-                        pageNumber={i + 1}
-                        width={Math.floor(s.width * scale)}
-                        height={Math.floor(s.height * scale)}
-                        scale={scale}
-                        visible={visible.has(i + 1)}
-                        translation={tr.live[i + 1] ?? tr.saved[i + 1]}
-                        busy={tr.busy.has(i + 1)}
-                        error={tr.errors[i + 1]}
-                        onTranslate={() => void tr.translate(i + 1, true)}
-                        activeSeg={sync?.page === i + 1 ? sync.idx : null}
-                        marks={marksOf(i + 1)}
-                        onSeg={(idx, pin) =>
-                          linkFromTranslation(i + 1, idx, pin)
-                        }
-                      />
-                    )}
-                    {sideBySide && (
-                      <TranslationPane
-                        page={i + 1}
-                        numPages={sizes.length}
-                        width={Math.floor(s.width * scale)}
-                        height={Math.floor(s.height * scale)}
-                        zoom={scale / trBaseScale}
-                        text={tr.live[i + 1] ?? tr.saved[i + 1]}
-                        busy={tr.busy.has(i + 1)}
-                        error={tr.errors[i + 1]}
-                        batch={tr.batch}
-                        fontSize={
-                          settings.separateTranslationSize
-                            ? settings.translationFontSize
-                            : settings.fontSize
-                        }
-                        onTranslate={() => void tr.translate(i + 1, true)}
-                        onTranslateAll={() =>
-                          void tr.translateAll(sizes.length, i + 1)
-                        }
-                        onStopAll={tr.stopAll}
-                        onFontSize={(n) =>
-                          update(
-                            settings.separateTranslationSize
-                              ? { translationFontSize: n }
-                              : { fontSize: n },
-                          )
-                        }
-                        onClose={() => toggleTranslateMode(false)}
-                        autoTranslate={settings.autoTranslate}
-                        onAutoTranslate={(on) => update({ autoTranslate: on })}
-                        activeSeg={sync?.page === i + 1 ? sync.idx : null}
-                        marks={marksOf(i + 1)}
-                        onSegHover={(idx) =>
-                          linkFromTranslation(i + 1, idx, false)
-                        }
-                        onSegClick={(idx) =>
-                          linkFromTranslation(i + 1, idx, true)
-                        }
-                      />
-                    )}
-                  </div>
+                  <PageRow
+                    key={i + 1}
+                    n={i + 1}
+                    total={sizes.length}
+                    pdf={pdf}
+                    size={s}
+                    scale={scale}
+                    visible={visible.has(i + 1)}
+                    capturing={capture}
+                    highlights={marksList.page(i + 1)}
+                    activeHighlight={
+                      hlPopover && marksList.page(i + 1).some((h) => h.id === hlPopover.id) ? hlPopover.id : null
+                    }
+                    sync={translateMode && sync?.page === i + 1 ? sync : null}
+                    flashRects={flash?.page === i + 1 ? flash.rects : undefined}
+                    searchRects={searchRects.get(i + 1)}
+                    autoRects={autoRects.get(i + 1)}
+                    picks={auto.picks[i + 1]}
+                    look={pageLook}
+                    layout={translateMode ? layout : null}
+                    translation={tr.live[i + 1] ?? tr.saved[i + 1]}
+                    translating={tr.busy.has(i + 1)}
+                    translationError={tr.errors[i + 1]}
+                    batch={tr.batch}
+                    textReady={textReady}
+                    tool={drawTool}
+                    strokes={strokesList}
+                    drawing={drawing}
+                    registerEl={registerEl}
+                    act={pageActions}
+                  />
                 ))}
                 {popup && (
                   <div
@@ -2074,16 +2028,14 @@ function Reader({ id }: { id: string }) {
           if (mod && (k === "f" || k === "F"))
             return (setSearch((s) => ({ ...s, open: true })), true);
           if (mod && drawTool && (k === "z" || k === "Z"))
-            return (e.shiftKey ? redoStroke() : undoStroke(), true);
+            return (e.shiftKey ? drawing.redo() : drawing.undo(), true);
           if (mod && drawTool && (k === "y" || k === "Y"))
-            return (redoStroke(), true);
+            return (drawing.redo(), true);
           if (mod) return false;
           if (k === "?") return (setShowHelp(true), true);
           if ((k === "p" || k === "P") && !popup)
             return (
-              setDrawTool((t) =>
-                t ? null : { tool: "pen", color: PEN_COLORS[1], width: 2.4 },
-              ),
+              toggleDrawing(),
               true
             );
           if (popup) {
@@ -2122,24 +2074,21 @@ function Reader({ id }: { id: string }) {
           onSaved={setPaper}
         />
       )}
+      {(strokesUnsaved || highlightsUnsaved) && (
+        <div
+          role="status"
+          data-unsaved
+          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-amber-100 px-4 py-2 text-xs font-medium text-amber-900 shadow-lg"
+        >
+          Eclipse에 연결되지 않았어요. 필기는 이 기기에 보관했다가 연결되면 저장해요.
+        </div>
+      )}
       {drawTool && (
         <DrawPalette
           tool={drawTool}
-          onTool={setDrawTool}
-          canUndo={undoStack.current.length > 0}
-          canRedo={redoStack.current.length > 0}
-          onUndo={undoStroke}
-          onRedo={redoStroke}
-          onClearPage={() => {
-            const mine = strokesRef.current.filter((x) => x.page === page);
-            if (
-              mine.length &&
-              confirm(
-                `${page}쪽의 필기 ${mine.length}개를 지울까요? (실행 취소 가능)`,
-              )
-            )
-              applyStrokes({ add: [], remove: mine }, "new");
-          }}
+          onTool={pickTool}
+          actions={drawing}
+          page={page}
           onClose={() => setDrawTool(null)}
         />
       )}
@@ -2192,8 +2141,6 @@ function EscapeHandler({ onEscape }: { onEscape: () => void }) {
   return null;
 }
 
-const NO_HIGHLIGHTS: Highlight[] = [];
-const NO_STROKES: Stroke[] = [];
 
 function HighlightEditor({
   highlight: h,

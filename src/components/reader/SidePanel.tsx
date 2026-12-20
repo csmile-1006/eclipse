@@ -30,7 +30,7 @@ import { HighlightsPanel } from "./HighlightsPanel";
 import { AnswerMarkdown, Composer, DiscussionSection } from "./Discussion";
 import { stripSources } from "./sources";
 import type { ChatState, SummaryState } from "./usePanelState";
-import { api } from "./client-api";
+import { api, HttpError } from "./client-api";
 import type { AutoPick } from "./useAutoHighlights";
 
 export type PanelTab = "summary" | "notes" | "note" | "references" | "related" | "history";
@@ -443,22 +443,58 @@ function NoteTab({ paperId, highlights, page }: Props) {
   const [saved, setSaved] = useState<"idle" | "saving" | "saved">("idle");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const area = useRef<HTMLTextAreaElement | null>(null);
+  const version = useRef<string | null>(null);
+  const changed = useRef(false); // typed here, not saved yet
 
+  // Also on coming back: the note may have been written on another device meanwhile.
   useEffect(() => {
-    api
-      .getDoc<{ text: string }>(paperId, "note")
-      .then((d) => setText(d?.text ?? ""))
-      .catch(() => setText(""));
+    const load = () => {
+      if (changed.current) return;
+      void api
+        .getDocSince<{ text: string }>(paperId, "note", version.current)
+        .then((r) => {
+          if (!r || changed.current) return;
+          version.current = r.version;
+          setText(r.value?.text ?? "");
+        })
+        .catch(() => setText((t) => t ?? ""));
+    };
+    load();
+    window.addEventListener("focus", load);
+    document.addEventListener("visibilitychange", load);
+    return () => {
+      window.removeEventListener("focus", load);
+      document.removeEventListener("visibilitychange", load);
+    };
   }, [paperId]);
+
+  /** Saves over the version seen here; if another device wrote in between, both texts are kept. */
+  const store = async (v: string): Promise<void> => {
+    const body = (t: string) => ({ text: t, updatedAt: new Date().toISOString() });
+    try {
+      version.current = await api.putDoc(paperId, "note", body(v), version.current);
+    } catch (e) {
+      if (!(e instanceof HttpError) || e.status !== 409) throw e;
+      const theirs = await api.getDocSince<{ text: string }>(paperId, "note", null);
+      const other = theirs?.value?.text ?? "";
+      const both = !other.trim() || v.includes(other) ? v : other.includes(v) ? other : `${other}\n\n--- 다른 기기에서 쓴 내용 ---\n\n${v}`;
+      version.current = await api.putDoc(paperId, "note", body(both), theirs?.version);
+      setText(both);
+    }
+  };
 
   const save = (v: string) => {
     setText(v);
+    changed.current = true;
     setSaved("saving");
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
-      void api
-        .putDoc(paperId, "note", { text: v, updatedAt: new Date().toISOString() })
-        .then(() => setSaved("saved"))
+      timer.current = null;
+      void store(v)
+        .then(() => {
+          if (!timer.current) changed.current = false;
+          setSaved("saved");
+        })
         .catch(() => setSaved("idle"));
     }, 600);
   };

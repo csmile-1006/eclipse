@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import type { Keyword, PaperMeta } from "@/lib/reader/types";
@@ -74,7 +74,7 @@ function CopyButton({ text, label = "복사" }: { text: string; label?: string }
 // ---------- answer with [n] sources ----------
 
 export function AnswerMarkdown({ text, busy, className, src }: { text: string; busy?: boolean; className?: string; src: SourceHandlers }) {
-  const { body, sources } = splitSources(text);
+  const { body, sources } = useMemo(() => splitSources(text), [text]);
   const [open, setOpen] = useState<{ s: Source; anchor: DOMRect } | null>(null);
   return (
     <>
@@ -242,7 +242,7 @@ export function DiscussionSection({ chat, page, src }: { chat: ChatState; page: 
                       onClick={() => {
                         if (t.messages.length === 0 || confirm(`"${t.title}" 토론을 삭제할까요?`)) chat.deleteThread(t.id);
                       }}
-                      className="mr-1 hidden rounded p-1 text-gray-400 group-hover:block hover:bg-gray-100 hover:text-red-600"
+                      className="mr-1 hidden rounded p-1 text-gray-400 group-hover:block pointer-coarse:block hover:bg-gray-100 hover:text-red-600"
                     >
                       <Trash2 className="size-3.5" />
                     </button>

@@ -1,7 +1,7 @@
 import "server-only";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, rm, writeFile, rename } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, stat, writeFile, rename } from "node:fs/promises";
 import { constants, cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -65,10 +65,10 @@ async function readJson<T>(file: string, fallback: T): Promise<T> {
   }
 }
 
-async function writeJson(file: string, data: unknown) {
+async function writeJson(file: string, data: unknown, indent = 2) {
   await mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${randomUUID()}.tmp`;
-  await writeFile(tmp, JSON.stringify(data, null, 2));
+  await writeFile(tmp, JSON.stringify(data, null, indent));
   await rename(tmp, file);
 }
 
@@ -343,6 +343,51 @@ export const readDoc = <T>(id: string, doc: PaperDoc, fallback: T) =>
   readJson<T>(path.join(paperDir(id), `${doc}.json`), fallback);
 export const saveDoc = (id: string, doc: PaperDoc, value: unknown) =>
   writeJson(path.join(paperDir(id), `${doc}.json`), value);
+
+/** Lists that several devices add to at the same time: handwriting and highlights. */
+export const SHARED_LISTS = ["highlights", "drawings"] as const;
+export type SharedList = (typeof SHARED_LISTS)[number];
+interface Item {
+  id: string;
+}
+
+/** Changes when the document does, so a device can ask for it only when there is something new. */
+export async function docVersion(id: string, doc: PaperDoc): Promise<string> {
+  const s = await stat(path.join(paperDir(id), `${doc}.json`)).catch(() => null);
+  return s ? `"${Math.round(s.mtimeMs * 1000)}-${s.size}"` : '"none"';
+}
+
+const listQueues = globalThis as typeof globalThis & { __eclipseLists?: Map<string, Promise<unknown>> };
+
+/**
+ * Adds, replaces (same id) and removes items of a list, leaving the rest as it is on disk: what another device
+ * saved a moment ago stays. Changes to one list wait for each other. Returns the versions before and after, so a
+ * device that had the version before knows the one after without fetching the list.
+ */
+export async function changeList(id: string, doc: SharedList, { put = [], remove = [] }: { put?: Item[]; remove?: string[] }): Promise<{ before: string; after: string }> {
+  assertId(id);
+  const queues = (listQueues.__eclipseLists ??= new Map());
+  const key = `${id}/${doc}`;
+  const change = async () => {
+    const before = await docVersion(id, doc);
+    const gone = new Set(remove);
+    const fresh = new Map(put.map((i) => [i.id, i]));
+    const list = ((await readDoc<Item[] | null>(id, doc, null)) ?? []).filter((i) => !gone.has(i.id) || fresh.has(i.id));
+    const next = list.map((i) => {
+      const changed = fresh.get(i.id);
+      fresh.delete(i.id);
+      return changed ?? i;
+    });
+    // Handwriting has thousands of numbers: one line each would make the file several times larger.
+    await writeJson(path.join(paperDir(id), `${doc}.json`), [...next, ...fresh.values()], doc === "drawings" ? 0 : 2);
+    return { before, after: await docVersion(id, doc) };
+  };
+  const run = (queues.get(key) ?? Promise.resolve()).then(change, change);
+  const settled = run.catch(() => undefined);
+  queues.set(key, settled);
+  void settled.then(() => queues.get(key) === settled && queues.delete(key));
+  return run;
+}
 
 /** App-wide JSON cache file (e.g. paper metadata lookups), outside any paper folder. */
 export const readCache = <T>(name: string, fallback: T) => readJson<T>(path.join(LIBRARY_ROOT, `_${name}.json`), fallback);

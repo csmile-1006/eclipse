@@ -96,6 +96,8 @@
 /* pdf.js page */
 .reader-page {
   position: relative;
+  /* Its size is given: what changes inside never makes the browser lay out the other pages and panels. */
+  contain: size layout style;
   margin: 0 auto;
   background: #fff;
   box-shadow:

@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
@@ -7,6 +8,7 @@ import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
 import { cn } from "@/lib/utils";
 import type { Source } from "./sources";
+import { useLatest } from "./useLatest";
 
 const PROTECT = /(`[^`]*`|\$\$[\s\S]*?\$\$|\$[^$\n]*\$)/;
 
@@ -35,20 +37,29 @@ function linkify(
     .join("");
 }
 
-export function Markdown({
-  children,
-  className,
-  onPage,
-  sources,
-  onSource,
-}: {
+interface Props {
   children: string;
   className?: string;
   onPage?: (page: number) => void;
   /** Answer sources: "[n]" markers become buttons. */
   sources?: Map<number, Source>;
   onSource?: (s: Source, anchor: HTMLElement) => void;
-}) {
+}
+
+/**
+ * Parsing a long answer takes longer than a frame, and the panels it is shown in are redrawn while you scroll and
+ * write: it is only parsed again when the text itself changes.
+ */
+export function Markdown({ children, className, onPage, sources, onSource }: Props) {
+  const act = useLatest({ page: (n: number) => onPage?.(n), source: (s: Source, anchor: HTMLElement) => onSource?.(s, anchor) });
+  return (
+    <Parsed className={className} onPage={onPage && act.page} sources={sources} onSource={onSource && act.source}>
+      {children}
+    </Parsed>
+  );
+}
+
+const Parsed = memo(function Parsed({ children, className, onPage, sources, onSource }: Props) {
   const active = !!onPage || !!(sources?.size && onSource);
   return (
     <div className={cn("reader-md", className)}>
@@ -102,14 +113,14 @@ export function Markdown({
       </ReactMarkdown>
     </div>
   );
-}
+});
 
 const inlineComponents = {
   p: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
 };
 
 /** A sentence of Markdown (with math) rendered inline, without a wrapping paragraph. */
-export function InlineMarkdown({ children }: { children: string }) {
+export const InlineMarkdown = memo(function InlineMarkdown({ children }: { children: string }) {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkMath]}
@@ -136,4 +147,4 @@ export function InlineMarkdown({ children }: { children: string }) {
       {children}
     </ReactMarkdown>
   );
-}
+});

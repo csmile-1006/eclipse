@@ -9,7 +9,7 @@ import { arxivIdOf, isPlaceholderTitle } from "./paperTitle";
 import {
   addPaper,
   addRecord,
-  attachPdf,
+  attachPdf, changeList,
   cleanFolder,
   findByDetails,
   findDuplicate,
@@ -456,8 +456,8 @@ async function keepRecord(paper: PaperMeta, z: ZoteroItem, link: Link) {
     // Positions only fit the very same file (the paper here may be another version of it).
     if (sha256(pdf) === (paper.sha256 ?? sha256(await readPdf(paper.id)))) {
       const { highlights, strokes } = await convertAnnotations(pdf, marks);
-      if (highlights.length) await saveDoc(paper.id, "highlights", [...((await readDoc<unknown[] | null>(paper.id, "highlights", null)) ?? []), ...highlights]);
-      if (strokes.length) await saveDoc(paper.id, "drawings", [...((await readDoc<unknown[] | null>(paper.id, "drawings", null)) ?? []), ...strokes]);
+      if (highlights.length) await changeList(paper.id, "highlights", { put: highlights });
+      if (strokes.length) await changeList(paper.id, "drawings", { put: strokes });
       live.annotations += marks.length;
     }
     for (const a of marks) done.add(a.key);

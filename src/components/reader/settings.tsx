@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { Effort, HighlightColor, Provider } from "@/lib/reader/types";
+import { DEFAULT_TOOL, type DrawTool } from "./Drawing";
 
 /** dual = translated page beside the original, only = translated pages, side = sentence-linked text. */
 export type AutoHighlightSet = "basic" | "spread" | "stroke";
@@ -25,6 +26,8 @@ export interface ReaderSettings {
   translateConcurrency: number; // pages translated at the same time (1–8)
   autoTranslate: boolean; // translate pages automatically as they come into view (translation mode)
   lastHighlightColor: HighlightColor;
+  /** Pen, marker or underline picked last. */
+  drawTool: DrawTool;
   autoHighlight: boolean;
   /** AI highlight look: light fill, marker band, or underline stroke. */
   autoHighlightSet: AutoHighlightSet;
@@ -71,6 +74,7 @@ const DEFAULTS: ReaderSettings = {
   translateConcurrency: 8,
   autoTranslate: false,
   lastHighlightColor: "yellow",
+  drawTool: DEFAULT_TOOL,
   autoHighlight: false,
   autoHighlightSet: "spread",
   autoHighlightShow: true,

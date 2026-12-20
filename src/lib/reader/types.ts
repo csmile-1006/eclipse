@@ -135,6 +135,10 @@ export interface Highlight {
   id: string;
   page: number;
   color: HighlightColor;
+  /** Drawn as a line under the text instead of over it. */
+  style?: "underline";
+  /** Colour of an underline drawn with the pen, when it is none of the highlight colours. */
+  ink?: string;
   text: string;
   /** Boxes as fractions (0–1) of the page width/height, so they survive zooming. */
   rects: { x: number; y: number; w: number; h: number }[];
@@ -214,6 +218,45 @@ export interface ZoteroStatus {
   updated: number;
   failed: string[];
   error: string | null;
+}
+
+/** The X bookmarks link, and what its last check did. */
+export interface XStatus {
+  connected: boolean;
+  username: string | null;
+  /** Address to register as the callback URL of your X app. */
+  callback: string;
+  running: boolean;
+  /** Reading bookmarks, then fetching the papers found in them (`done` of `total`). */
+  phase: "bookmarks" | "papers";
+  read: number;
+  done: number;
+  total: number;
+  /** Bookmarked posts read so far, and the papers in Eclipse they led to. */
+  posts: number;
+  papers: number;
+  /** Papers found but not fetched yet. */
+  waiting: number;
+  /** Bookmarked posts without an arXiv link, newest first. */
+  noLink: { id: string; text: string; at: string | null }[];
+  lastSync: string | null;
+  added: number;
+  /** Papers that were here without a PDF and got one. */
+  filled: number;
+  failed: string[];
+  error: string | null;
+}
+
+/** The papers added from one X post. */
+export interface XPostPapers {
+  author: string | null;
+  /** What the post and the posts it quotes say, to find the paper by when there is no link. */
+  text: string;
+  quoted: string[];
+  /** Web pages they link to. */
+  links: string[];
+  papers: { id: string; title: string; authors: string; folder: string | null; link: string; outcome: "added" | "filled" | "duplicate" }[];
+  failed: string[];
 }
 
 export interface Keyword {
