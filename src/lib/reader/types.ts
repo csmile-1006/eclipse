@@ -38,8 +38,8 @@ export interface PaperMeta {
   favorite?: boolean;
   authors?: string;
   year?: number | null;
-  /** Where the title came from; a title the reader typed is never replaced automatically. */
-  titleSource?: "file" | "pdf" | "page" | "lookup" | "user";
+  /** Where the title came from; one the reader typed or Zotero has is never replaced by a guess. */
+  titleSource?: "file" | "pdf" | "page" | "lookup" | "user" | "zotero";
   /** Short personal note: why this paper matters. */
   memo?: string;
   /** Times cited (Semantic Scholar), refreshed weekly; null when the paper wasn't found. */
@@ -51,6 +51,8 @@ export interface PaperMeta {
   citeKey?: string;
   /** Fingerprint of the PDF file, to spot the same paper added twice. */
   sha256?: string;
+  /** Only the details are known (e.g. from Zotero); there is no PDF to open yet. */
+  noPdf?: boolean;
   /** Set on an add request's answer when the paper was already in the library. */
   duplicate?: boolean;
 }
@@ -172,6 +174,46 @@ export interface PaperLookup {
   pdfUrl: string | null; // open-access PDF, if any
   arxivId: string | null;
   source: "semanticscholar" | "arxiv" | null;
+}
+
+/** Everything Zotero knew about an item, kept as it was (`zotero.json` of a paper is a list of these). */
+export interface ZoteroRecord {
+  key: string;
+  type: string; // "journalArticle", "preprint", …
+  addedAt: string;
+  /** Every field by its Zotero name: title, abstractNote, publicationTitle, volume, extra, … */
+  fields: Record<string, string>;
+  creators: { type: string; first: string; last: string }[];
+  /** `auto`: added by the site the item came from, not by you. */
+  tags: { name: string; auto: boolean }[];
+  collections: string[];
+  notes: { key: string; text: string; html: string }[];
+  annotations: { key: string; page: number; color: string; text: string; comment: string }[];
+}
+
+/** The link to the Zotero library on this computer. */
+export interface ZoteroStatus {
+  /** A Zotero data folder was found (or the one you gave is valid). */
+  found: boolean;
+  dir: string;
+  enabled: boolean;
+  running: boolean;
+  done: number;
+  total: number;
+  /** Papers in Eclipse that are linked to a Zotero item. */
+  linked: number;
+  /** Zotero items that have a PDF, but not on this computer yet. */
+  missing: number;
+  lastSync: string | null;
+  /** What the last finished sync did. */
+  added: number;
+  /** How many of `added` came without a PDF. */
+  addedRecords: number;
+  /** Highlights and drawings brought over. */
+  annotations: number;
+  updated: number;
+  failed: string[];
+  error: string | null;
 }
 
 export interface Keyword {

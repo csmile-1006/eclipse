@@ -80,7 +80,7 @@ export function ReaderNav({
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    void api.listPapers().then(setPapers).catch(() => setPapers([]));
+    void api.listPapers().then((ps) => setPapers(ps.filter((p) => !p.noPdf))).catch(() => setPapers([]));
     void api.folders().then(setFolders).catch(() => undefined);
     fetch(`/api/papers/${paperId}/related`, { cache: "no-store" })
       .then((r) => (r.ok ? (r.json() as Promise<{ recommended: PaperLookup[]; citing: PaperLookup[] }>) : null))

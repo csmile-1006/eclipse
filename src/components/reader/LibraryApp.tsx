@@ -12,6 +12,8 @@ import {
   Loader2,
   MoreHorizontal,
   FileCode2,
+  FileX2,
+  Info,
   Quote,
   Pencil,
   Search,
@@ -33,8 +35,10 @@ import { api } from "./client-api";
 import { EclipseLogo } from "./EclipseLogo";
 import { BibtexDialog } from "./BibtexDialog";
 import { ExportBibMenu } from "./ExportBibMenu";
+import { PaperInfoDialog } from "./PaperInfoDialog";
 import { ProviderControls } from "./ProviderControls";
 import { SettingsProvider, themeProps, useSettings } from "./settings";
+import { useZotero } from "./useZotero";
 import "./reader.css";
 
 const PAPER_MIME = "application/x-eclipse-paper";
@@ -43,6 +47,7 @@ type View =
   | { kind: "all" }
   | { kind: "favorites" }
   | { kind: "recent" }
+  | { kind: "nopdf" }
   | { kind: "folder"; path: string }
   | { kind: "tag"; tag: string };
 interface TextHit {
@@ -96,6 +101,17 @@ function Library() {
       .catch(() => undefined);
   }, []);
   useEffect(refresh, [refresh]);
+
+  const { status: zotero } = useZotero({
+    auto: true,
+    onProgress: refresh,
+    onFinish: (s) => {
+      if (s.added || s.updated) refresh();
+      if (s.error) setError(`Zotero: ${s.error}`);
+      else if (s.failed.length) setError(`Zotero에서 가져오지 못한 논문이 있어요: ${s.failed.slice(0, 3).join(", ")}${s.failed.length > 3 ? ` 외 ${s.failed.length - 3}편` : ""}`);
+      if (s.added) setNotice(`Zotero에서 새 논문 ${s.added}편을 가져왔어요.${s.addedRecords ? ` 그중 ${s.addedRecords}편은 PDF 없이 서지정보만 있어요.` : ""}`);
+    },
+  });
 
   // Citation counts arrive a few papers at a time (the free Semantic Scholar API is rate-limited).
   const hasPapers = (papers?.length ?? 0) > 0;
@@ -241,6 +257,7 @@ function Library() {
     let list = (papers ?? []).filter((p) => {
       if (view.kind === "favorites" && !p.favorite) return false;
       if (view.kind === "recent" && !p.lastOpenedAt) return false;
+      if (view.kind === "nopdf" && !p.noPdf) return false;
       if (view.kind === "folder" && !inFolder(p.folder, view.path))
         return false;
       if (view.kind === "tag" && !(p.tags ?? []).includes(view.tag))
@@ -273,9 +290,11 @@ function Library() {
         ? "즐겨찾기"
         : view.kind === "recent"
           ? "최근 읽은 논문"
-          : view.kind === "folder"
-            ? view.path.split("/").join(" / ")
-            : `#${view.tag}`;
+          : view.kind === "nopdf"
+            ? "PDF 없는 논문"
+            : view.kind === "folder"
+              ? view.path.split("/").join(" / ")
+              : `#${view.tag}`;
 
   return (
     <div
@@ -297,7 +316,7 @@ function Library() {
       }}
     >
       <header className="sticky top-0 z-20 border-b border-gray-200 bg-white/90 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-5">
+        <div className="mx-auto flex h-14 max-w-[86rem] items-center gap-3 px-5">
           <EclipseLogo />
           <span className="text-sm text-gray-400 max-sm:hidden">
             내 논문 라이브러리
@@ -308,7 +327,7 @@ function Library() {
         </div>
       </header>
 
-      <div className="mx-auto flex max-w-7xl gap-6 px-5 py-6 max-md:flex-col">
+      <div className="mx-auto flex max-w-[86rem] gap-6 px-5 py-6 max-md:flex-col">
         <LibrarySidebar
           papers={papers ?? []}
           folders={folders}
@@ -377,6 +396,11 @@ function Library() {
             {busy && (
               <p className="mt-3 flex items-center gap-2 text-sm text-gray-600">
                 <Loader2 className="size-4 animate-spin" /> {busy}
+              </p>
+            )}
+            {zotero?.enabled && zotero.running && zotero.total > 0 && (
+              <p data-zotero className="mt-3 flex items-center gap-2 text-sm text-gray-600">
+                <Loader2 className="size-4 animate-spin" /> Zotero에서 논문 가져오는 중 {zotero.done}/{zotero.total}
               </p>
             )}
             {notice && (
@@ -448,7 +472,7 @@ function Library() {
           ) : filtered.length === 0 ? (
             <p className="mt-10 text-center text-sm text-gray-500">
               {papers.length === 0
-                ? "아직 논문이 없어요. PDF를 올리거나 arXiv 링크를 붙여넣어 보세요."
+                ? "아직 논문이 없어요. PDF를 올리거나 arXiv 링크를 붙여넣어 보세요. Zotero를 쓴다면 설정(⚙) → Zotero 연동을 켜 보세요."
                 : query
                   ? "검색 결과가 없어요."
                   : view.kind === "folder"
@@ -582,9 +606,10 @@ function LibrarySidebar({
             onClick={() => onView({ kind: "folder", path: f })}
             className={item(
               active,
-              cn("pr-16", dropTarget === f && "ring-2 ring-violet-400"),
+              cn("group-hover:pr-18", dropTarget === f && "ring-2 ring-violet-400"),
             )}
             data-folder={f}
+            title={leaf(f)}
           >
             <span
               role="button"
@@ -600,7 +625,7 @@ function LibrarySidebar({
                 });
               }}
               className={cn(
-                "-ml-1 rounded p-0.5 hover:bg-gray-200",
+                "-ml-1 shrink-0 rounded p-0.5 hover:bg-gray-200",
                 kids.length === 0 && "invisible",
               )}
             >
@@ -613,7 +638,7 @@ function LibrarySidebar({
             </span>
             <Folder className="size-4 shrink-0 text-gray-400" />
             <span className="truncate">{leaf(f)}</span>
-            <span className="ml-auto text-xs font-normal text-gray-400 group-hover:invisible">
+            <span className="ml-auto shrink-0 text-xs font-normal text-gray-400 group-hover:hidden">
               {count(f)}
             </span>
           </button>
@@ -678,7 +703,7 @@ function LibrarySidebar({
   };
 
   return (
-    <aside className="w-60 shrink-0 space-y-5 max-md:w-full">
+    <aside className="w-60 shrink-0 space-y-5 max-md:w-full lg:w-[21rem]">
       <nav className="space-y-0.5">
         <button
           type="button"
@@ -711,6 +736,18 @@ function LibrarySidebar({
         >
           <Clock className="size-4 text-gray-400" /> 최근 읽음
         </button>
+        {papers.some((p) => p.noPdf) && (
+          <button
+            type="button"
+            onClick={() => onView({ kind: "nopdf" })}
+            className={item(view.kind === "nopdf")}
+          >
+            <FileX2 className="size-4 text-gray-400" /> PDF 없음
+            <span className="ml-auto text-xs font-normal text-gray-400">
+              {papers.filter((p) => p.noPdf).length}
+            </span>
+          </button>
+        )}
       </nav>
 
       <div>
@@ -842,6 +879,7 @@ function PaperCard({
   const [menu, setMenu] = useState(false);
   const [bib, setBib] = useState<"busy" | "done" | "fail" | null>(null);
   const [bibOpen, setBibOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
   const [keyCopied, setKeyCopied] = useState(false);
   const [title, setTitle] = useState(paper.title);
   const progress =
@@ -857,7 +895,11 @@ function PaperCard({
       className="group relative flex flex-col rounded-xl border border-gray-200 bg-white p-4 transition-shadow hover:shadow-md"
     >
       <div className="flex items-start gap-3">
-        <FileText className="mt-0.5 size-5 shrink-0 text-violet-500" />
+        {paper.noPdf ? (
+          <FileX2 className="mt-0.5 size-5 shrink-0 text-gray-400" />
+        ) : (
+          <FileText className="mt-0.5 size-5 shrink-0 text-violet-500" />
+        )}
         {editing === "title" ? (
           <form
             className="relative z-10 flex-1"
@@ -875,6 +917,14 @@ function PaperCard({
               className="w-full rounded border border-violet-300 px-2 py-1 text-sm outline-none"
             />
           </form>
+        ) : paper.noPdf ? (
+          <button
+            type="button"
+            onClick={() => setInfoOpen(true)}
+            className="line-clamp-3 flex-1 pr-6 text-left text-sm leading-5 font-semibold text-gray-900 after:absolute after:inset-0 hover:text-violet-700"
+          >
+            {paper.title}
+          </button>
         ) : (
           <Link
             href={`/paper/${paper.id}`}
@@ -902,7 +952,17 @@ function PaperCard({
           )}
         </p>
       )}
-      {hit && (
+      {hit && hit.page === 0 && (
+        <button
+          type="button"
+          onClick={() => setInfoOpen(true)}
+          className="relative z-10 mt-2 ml-8 block rounded-lg bg-amber-50/70 px-2.5 py-1.5 text-left text-xs leading-5 text-gray-600 hover:bg-amber-50"
+        >
+          <span className="font-medium text-amber-800">서지정보</span>{" "}
+          <Highlighted text={hit.snippet} query={query ?? ""} />
+        </button>
+      )}
+      {hit && hit.page > 0 && (
         <Link
           href={`/paper/${paper.id}?page=${hit.page}`}
           className="relative z-10 mt-2 ml-8 block rounded-lg bg-amber-50/70 px-2.5 py-1.5 text-xs leading-5 text-gray-600 hover:bg-amber-50"
@@ -1006,7 +1066,7 @@ function PaperCard({
       )}
       <div className="mt-auto pt-4 text-xs text-gray-500">
         <div className="flex items-center gap-2">
-          <span>{paper.pages ? `${paper.pages}쪽` : "처음 열 때 분석"}</span>
+          <span>{paper.noPdf ? "PDF 없음" : paper.pages ? `${paper.pages}쪽` : "처음 열 때 분석"}</span>
           <span>·</span>
           <span>추가 {new Date(paper.addedAt).toLocaleDateString()}</span>
           {paper.lastOpenedAt && (
@@ -1054,6 +1114,7 @@ function PaperCard({
       >
         <Star className={cn("size-4", paper.favorite && "fill-current")} />
       </button>
+      {infoOpen && createPortal(<PaperInfoDialog paper={paper} onClose={() => setInfoOpen(false)} />, document.body)}
       {bibOpen && createPortal(<BibtexDialog paper={paper} onClose={() => setBibOpen(false)} />, document.body)}
       <div className="absolute right-3 bottom-3 z-10">
         <button
@@ -1072,6 +1133,16 @@ function PaperCard({
             className="absolute right-0 bottom-8 w-52 rounded-xl border border-gray-200 bg-white p-1 text-sm shadow-lg"
             onMouseLeave={() => setMenu(false)}
           >
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-gray-100"
+              onClick={() => {
+                setMenu(false);
+                setInfoOpen(true);
+              }}
+            >
+              <Info className="size-3.5" /> 문서 정보
+            </button>
             <button
               type="button"
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-gray-100"

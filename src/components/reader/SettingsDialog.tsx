@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, Languages, Layers, Lightbulb, Moon, Sigma, Type, X } from "lucide-react";
+import { FileText, Languages, Layers, LibraryBig, Lightbulb, Loader2, Moon, Sigma, Type, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
@@ -8,6 +8,7 @@ import { EXTENSION_ID } from "@/lib/reader/extension-id";
 import type { ConnectState, ModelOption, Provider } from "@/lib/reader/types";
 import { PROMPT_LIMIT, type PromptPrefs, type ReaderSettings, themeProps, useSettings } from "./settings";
 import { UPDATE_INFO_EVENT } from "./UpdateNotice";
+import { useZotero } from "./useZotero";
 
 type Section = "basic" | "display" | "prompts";
 type Scope = "off" | "session" | "always";
@@ -243,6 +244,7 @@ function BasicSection({ connect }: { connect: ConnectState | null }) {
           </div>
         )}
       </Row>
+      <ZoteroRow />
       <Row icon={Languages} title="언어" desc="AI 답변·번역·요약에 쓸 언어를 선택하세요.">
         <select
           value={settings.lang}
@@ -366,6 +368,88 @@ function BasicSection({ connect }: { connect: ConnectState | null }) {
         )}
       </Row>
     </div>
+  );
+}
+
+/** Switches the link to the Zotero library on this computer on and off. */
+function ZoteroRow() {
+  const { status: z, act } = useZotero();
+  const [dir, setDir] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (...args: Parameters<typeof act>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await act(...args);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const problem = error ?? z?.error;
+  return (
+    <Row
+      icon={LibraryBig}
+      title="Zotero 연동"
+      desc="Zotero의 논문을 PDF·서지정보·하이라이트·노트까지 컬렉션 그대로 가져오고, 새로 추가한 논문도 라이브러리를 열 때마다 자동으로 가져와요. Zotero의 파일은 읽기만 하고 바꾸지 않아요."
+      right={
+        <Toggle
+          label="Zotero 연동"
+          on={!!z?.enabled}
+          disabled={!z || busy || (!z.found && !z.enabled)}
+          onChange={(v) => void run(v ? "connect" : "disconnect")}
+        />
+      }
+    >
+      {z?.enabled && (
+        <div className="space-y-1 text-sm text-gray-500" data-zotero-status>
+          <p className="flex items-center gap-2">
+            {z.running ? (
+              <>
+                <Loader2 className="size-4 animate-spin" /> {z.total ? `가져오는 중 ${z.done}/${z.total}` : "확인하는 중…"}
+              </>
+            ) : (
+              <>
+                논문 {z.linked}편 연동됨
+                {z.lastSync && <span className="text-gray-400">· 마지막 동기화 {new Date(z.lastSync).toLocaleString("ko-KR")}</span>}
+                <button type="button" disabled={busy} onClick={() => void run("sync", { force: true })} className="font-medium text-violet-700 hover:underline disabled:opacity-50">
+                  지금 동기화
+                </button>
+              </>
+            )}
+          </p>
+          <p className="truncate font-mono text-xs text-gray-400">{z.dir}</p>
+          {z.missing > 0 && <p>{z.missing}편은 PDF가 이 컴퓨터에 없어서 서지정보만 가져왔어요. Zotero에서 PDF를 내려받으면 자동으로 채워져요.</p>}
+        </div>
+      )}
+      {z && !z.found && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (dir.trim()) void run("connect", { dir });
+          }}
+        >
+          <p className="mb-2 text-sm text-gray-500">
+            Zotero 데이터 폴더를 찾지 못했어요. Zotero 설정 → 고급 → 파일 및 폴더의 <b>데이터 디렉토리 위치</b>를 입력해 주세요.
+          </p>
+          <div className="flex gap-2">
+            <input
+              value={dir}
+              onChange={(e) => setDir(e.target.value)}
+              placeholder="예: ~/Zotero"
+              aria-label="Zotero 데이터 폴더"
+              className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm outline-none focus:border-violet-400"
+            />
+            <button type="submit" disabled={busy || !dir.trim()} className="rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 disabled:opacity-50">
+              연동
+            </button>
+          </div>
+        </form>
+      )}
+      {problem && <p className="mt-2 text-sm text-red-600">{problem}</p>}
+    </Row>
   );
 }
 

@@ -26,6 +26,9 @@ export function isPlaceholderTitle(title: string, fileName: string): boolean {
   return !/\s/.test(t) && /[\d_]/.test(t);
 }
 
+/** A title the reader typed, or one kept in Zotero: never replaced by a guess or a lookup. */
+export const isFixedTitle = (source: string | undefined) => source === "user" || source === "zotero";
+
 const words = (s: string) => new Set(s.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
 
 /** Do two titles describe the same paper? (word overlap) */

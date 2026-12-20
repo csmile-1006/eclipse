@@ -82,6 +82,7 @@ import { segMarks } from "./segMarks";
 import { titleFromFirstPage } from "./titleFromPage";
 import {
   arxivIdOf,
+  isFixedTitle,
   isPlaceholderTitle,
   sameTitle,
 } from "@/lib/reader/paperTitle";
@@ -260,6 +261,7 @@ function Reader({ id }: { id: string }) {
         const meta = await api.getPaper(id);
         if (cancelled) return;
         setPaper(meta);
+        if (meta.noPdf) return setError("아직 PDF가 없는 논문이에요. 라이브러리에서 이 논문을 눌러 PDF를 추가해 주세요.");
         setPage(meta.lastPage || 1);
         void api.updatePaper(id, { lastOpenedAt: new Date().toISOString() });
         api.getData
@@ -341,8 +343,11 @@ function Reader({ id }: { id: string }) {
             { Title?: string; Author?: string } | undefined;
           const pdfTitle = info?.Title?.trim();
           const patch: Partial<PaperMeta> = { pages: doc.numPages };
+          // A title you typed, Zotero's, or a looked-up one is better than what is written in the PDF file.
+          const known = isFixedTitle(meta.titleSource) || meta.titleSource === "lookup";
           if (
             pdfTitle &&
+            !known &&
             pdfTitle.length > 5 &&
             !/^(untitled|microsoft word|\(?anonymous\)?$)/i.test(pdfTitle) &&
             !isPlaceholderTitle(pdfTitle, "")
@@ -353,6 +358,7 @@ function Reader({ id }: { id: string }) {
           const pdfAuthor = info?.Author?.trim();
           if (
             pdfAuthor &&
+            !(known && meta.authors) &&
             pdfAuthor.length > 2 &&
             !/anonymous|unknown/i.test(pdfAuthor)
           )
@@ -837,7 +843,7 @@ function Reader({ id }: { id: string }) {
       !paper ||
       !textReady ||
       lookedUp.current ||
-      paper.titleSource === "user"
+      isFixedTitle(paper.titleSource)
     )
       return;
     const placeholder = isPlaceholderTitle(paper.title, paper.fileName);

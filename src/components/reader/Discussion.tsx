@@ -443,7 +443,7 @@ export function Composer({
             onClick={() => {
               setTips(false);
               if (refMenu) setRefMenu(null);
-              else void api.listPapers().then((ps) => setRefMenu(ps.filter((p) => p.id !== paperId)));
+              else void api.listPapers().then((ps) => setRefMenu(ps.filter((p) => p.id !== paperId && !p.noPdf)));
             }}
             className="flex items-center gap-1.5 rounded-full border border-gray-300 px-3 py-1.5 text-[13px] font-semibold text-gray-700 hover:bg-gray-50"
           >

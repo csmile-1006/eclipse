@@ -1,16 +1,18 @@
 import "server-only";
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile, rename } from "node:fs/promises";
-import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFile, mkdir, readFile, rm, writeFile, rename } from "node:fs/promises";
+import { constants, cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { arxivIdOf } from "./paperTitle";
 import type { ChatMessage, ExplanationEntry, PaperMeta } from "./types";
 
 /**
  * Papers live on local disk:
  *   <root>/library.json            list of PaperMeta
- *   <root>/<id>/paper.pdf
+ *   <root>/<id>/paper.pdf          (none when `noPdf`: only the details are known)
  *   <root>/<id>/text.json          page texts (extracted in the browser by pdf.js)
  *   <root>/<id>/summary.md
  *   <root>/<id>/chat.json
@@ -70,11 +72,12 @@ async function writeJson(file: string, data: unknown) {
   await rename(tmp, file);
 }
 
-// Serialize library.json writes so concurrent requests don't clobber each other.
-let queue: Promise<unknown> = Promise.resolve();
+// Serialize library.json writes so concurrent requests don't clobber each other. The queue is global
+// because each API route may load its own copy of this module, and a Zotero import writes for a while.
+const lock = globalThis as typeof globalThis & { __eclipseLibraryQueue?: Promise<unknown> };
 function withLibraryLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = queue.then(fn, fn);
-  queue = run.catch(() => undefined);
+  const run = (lock.__eclipseLibraryQueue ?? Promise.resolve()).then(fn, fn);
+  lock.__eclipseLibraryQueue = run.catch(() => undefined);
   return run;
 }
 
@@ -92,7 +95,26 @@ export async function getPaper(id: string): Promise<PaperMeta | null> {
 
 export async function findBySource(source: string): Promise<PaperMeta | null> {
   const papers = await readJson<PaperMeta[]>(libraryFile(), []);
-  return papers.find((p) => p.source === source) ?? null;
+  return preferPdf(papers.filter((p) => p.source === source));
+}
+
+const preferPdf = (papers: PaperMeta[]): PaperMeta | null => papers.find((p) => !p.noPdf) ?? papers[0] ?? null;
+const titleKey = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/** A paper already in the library, recognised by its details alone: same arXiv paper, DOI or full title. */
+export async function findByDetails(q: { arxiv?: string | null; doi?: string | null; title?: string }): Promise<PaperMeta | null> {
+  const papers = await readJson<PaperMeta[]>(libraryFile(), []);
+  const arxiv = arxivBase(q.arxiv ?? null);
+  const doi = q.doi?.toLowerCase();
+  const title = titleKey(q.title ?? "");
+  return preferPdf(
+    papers.filter(
+      (p) =>
+        (arxiv && arxivBase(arxivIdOf(p.source, p.fileName)) === arxiv) ||
+        (doi && p.doi?.toLowerCase() === doi) ||
+        (title.length >= 12 && titleKey(p.title) === title),
+    ),
+  );
 }
 
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
@@ -103,9 +125,10 @@ export async function findDuplicate(pdf: Buffer, fileName: string, source: strin
   const hash = sha256(pdf);
   const papers = await readJson<PaperMeta[]>(libraryFile(), []);
   const arxiv = arxivBase(arxivIdOf(source, fileName));
-  const byArxiv = arxiv ? papers.find((p) => arxivBase(arxivIdOf(p.source, p.fileName)) === arxiv) : undefined;
+  const byArxiv = arxiv ? preferPdf(papers.filter((p) => arxivBase(arxivIdOf(p.source, p.fileName)) === arxiv)) : null;
   if (byArxiv) return byArxiv;
   for (const p of papers) {
+    if (p.noPdf) continue;
     if (!p.sha256) {
       // Papers added before fingerprints existed: hash them once.
       const bytes = await readFile(path.join(paperDir(p.id), "paper.pdf")).catch(() => null);
@@ -118,13 +141,32 @@ export async function findDuplicate(pdf: Buffer, fileName: string, source: strin
   return null;
 }
 
-export async function addPaper(pdf: Buffer, fileName: string, source: string | null): Promise<PaperMeta> {
-  if (pdf.subarray(0, 5).toString("latin1") !== "%PDF-")
-    throw new Error("PDF 파일이 아니에요 (로그인·보안 확인 웹페이지가 대신 받아졌을 수 있어요). 브라우저에서 PDF를 내려받아 끌어다 놓아 주세요.");
+/**
+ * Copies a file; where the file system can (APFS, Btrfs), the copy shares its disk space with the original.
+ * Node only asks for that on Linux, so macOS goes through `cp -c`.
+ */
+async function cloneFile(from: string, to: string) {
+  if (process.platform === "darwin") {
+    try {
+      await promisify(execFile)("/bin/cp", ["-c", from, to]);
+      return;
+    } catch {
+      /* another disk or file system: copy normally */
+    }
+  }
+  await copyFile(from, to, constants.COPYFILE_FICLONE);
+}
+
+/** `known`: details already known about the paper. `file`: where `pdf` was read from, if it is on this disk. */
+export async function addPaper(
+  pdf: Buffer,
+  fileName: string,
+  source: string | null,
+  { known, file }: { known?: Partial<Omit<PaperMeta, "id">>; file?: string } = {},
+): Promise<PaperMeta> {
   const id = randomUUID();
-  await mkdir(paperDir(id), { recursive: true });
-  await writeFile(path.join(paperDir(id), "paper.pdf"), pdf);
-  const meta: PaperMeta = {
+  await writePdf(id, pdf, file);
+  return insertPaper({
     id,
     title: fileName.replace(/\.pdf$/i, ""),
     fileName,
@@ -135,7 +177,42 @@ export async function addPaper(pdf: Buffer, fileName: string, source: string | n
     lastPage: 1,
     hasText: false,
     sha256: sha256(pdf),
-  };
+    ...known,
+  });
+}
+
+/** A paper without a PDF: only its details, until `attachPdf`. */
+export async function addRecord(title: string, source: string | null, known: Partial<Omit<PaperMeta, "id">>): Promise<PaperMeta> {
+  return insertPaper({
+    id: randomUUID(),
+    title,
+    fileName: "",
+    source,
+    pages: 0,
+    addedAt: new Date().toISOString(),
+    lastOpenedAt: null,
+    lastPage: 1,
+    hasText: false,
+    ...known,
+    noPdf: true,
+  });
+}
+
+/** Gives a paper that only had its details the PDF; everything else about it stays. */
+export async function attachPdf(id: string, pdf: Buffer, fileName: string, file?: string): Promise<PaperMeta | null> {
+  await writePdf(id, pdf, file);
+  return updatePaper(id, { noPdf: undefined, fileName, sha256: sha256(pdf), pages: 0, lastPage: 1, hasText: false });
+}
+
+async function writePdf(id: string, pdf: Buffer, file?: string) {
+  if (pdf.subarray(0, 5).toString("latin1") !== "%PDF-")
+    throw new Error("PDF 파일이 아니에요 (로그인·보안 확인 웹페이지가 대신 받아졌을 수 있어요). 브라우저에서 PDF를 내려받아 끌어다 놓아 주세요.");
+  await mkdir(paperDir(id), { recursive: true });
+  if (file) await cloneFile(file, path.join(paperDir(id), "paper.pdf"));
+  else await writeFile(path.join(paperDir(id), "paper.pdf"), pdf);
+}
+
+async function insertPaper(meta: PaperMeta): Promise<PaperMeta> {
   await withLibraryLock(async () => {
     const papers = await readJson<PaperMeta[]>(libraryFile(), []);
     papers.push(meta);
@@ -259,7 +336,7 @@ export async function changeFolder(action: "create" | "rename" | "delete", from:
 }
 
 /** Small per-paper JSON documents (highlights, references, keywords, tl;dr, …). */
-export const PAPER_DOCS = ["highlights", "references", "keywords", "tldr", "refsummaries", "autohl", "note", "drawings", "related", "chats", "bibtex"] as const;
+export const PAPER_DOCS = ["highlights", "references", "keywords", "tldr", "refsummaries", "autohl", "note", "drawings", "related", "chats", "bibtex", "zotero"] as const;
 export type PaperDoc = (typeof PAPER_DOCS)[number];
 
 export const readDoc = <T>(id: string, doc: PaperDoc, fallback: T) =>

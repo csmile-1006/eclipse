@@ -9,9 +9,10 @@ import type {
   PaperMeta,
   Provider,
   ReferenceList,
+  ZoteroStatus,
 } from "@/lib/reader/types";
 
-export type DocKind = "highlights" | "references" | "keywords" | "tldr" | "refsummaries" | "autohl" | "note" | "drawings" | "related" | "chats";
+export type DocKind = "highlights" | "references" | "keywords" | "tldr" | "refsummaries" | "autohl" | "note" | "drawings" | "related" | "chats" | "zotero";
 
 /** A paper's BibTeX as the API returns it. */
 export interface BibEntry {
@@ -79,6 +80,12 @@ export const api = {
     const r = await fetch(`/api/papers/${id}`, { method: "DELETE" });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
   },
+  /** Adds the PDF of a paper that only has its details: your file, or an open copy found online. */
+  attachPdf: (id: string, file?: File) => {
+    const form = new FormData();
+    if (file) form.append("file", file);
+    return fetch(`/api/papers/${id}/pdf`, { method: "POST", body: file ? form : undefined }).then((r) => json<PaperMeta>(r));
+  },
   pdfUrl: (id: string) => `/api/papers/${id}/pdf`,
   getData: {
     text: (id: string) => fetch(`/api/papers/${id}/data?kind=text`, { cache: "no-store" }).then((r) => json<string[]>(r)),
@@ -128,6 +135,13 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ action, path, to }),
     }).then((r) => json<string[]>(r)),
+  zotero: () => fetch("/api/zotero", { cache: "no-store" }).then((r) => json<ZoteroStatus>(r)),
+  zoteroAction: (action: "connect" | "disconnect" | "sync", extra: { dir?: string; force?: boolean } = {}) =>
+    fetch("/api/zotero", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action, ...extra }),
+    }).then((r) => json<ZoteroStatus>(r)),
   connect: (fresh = false) =>
     fetch(`/api/connect${fresh ? "?fresh=1" : ""}`, { cache: "no-store" }).then((r) => json<ConnectState>(r)),
   connectAction: (provider: Provider, action: "login" | "login-device" | "code" | "cancel" | "logout", code?: string) =>
